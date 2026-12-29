@@ -68,6 +68,15 @@ h1{font-size:var(--fs-title);font-weight:700;margin:0;letter-spacing:-.01em}
 .finding b{color:var(--text);font-weight:500}
 .banner{background:var(--pill-warn-bg);color:var(--pill-warn-ink);border-radius:var(--radius-control);padding:8px 12px;font-size:var(--fs-small);display:flex;gap:12px;align-items:center;flex-wrap:wrap}
 .banner button{height:28px}
+.st.found{outline:6px solid var(--d-pause,#1c6fd6);outline-offset:3px}
+.pill.found{background:#dbe9ff;color:#0b3d91;border:2px solid #1c6fd6}
+.st-head .lab{display:flex;align-items:center;gap:4px;font-size:15px;color:var(--muted)}
+.st-head .lab input{width:74px;height:34px;font-size:17px;text-align:center}
+tr.retake td{color:var(--negative)}
+tr.retake td:first-child{padding-left:22px}
+tr.pick{cursor:pointer} tr.pick:hover td{background:var(--raised)} tr.sel td{background:var(--pill-warn-bg)}
+.hist-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.ok-txt{color:var(--positive)} .bad-txt{color:var(--negative)}
 
 /* ---------- stations：手繪白板（白底、粗黑框、彩色白板筆，給老花散光好讀） ---------- */
 .app.dash{--d-good:#1e9a4f;--d-warn:#d97a00;--d-bad:#d42a2a;--d-pause:#1c6fd6;--d-idle:#9aa0a6;--d-note:#fff1a6;--d-ink:#1c1f24}
@@ -173,7 +182,8 @@ ul.plain li:last-child{border-bottom:none}
     </div>
     <nav class="nav" aria-label="畫面">
       <button data-view="monitor" aria-current="page">即時監控</button>
-      <button data-view="results">成績</button>
+      <button data-view="results">這場成績</button>
+      <button data-view="history">歷史成績</button>
       <button data-view="settings">指南設定</button>
     </nav>
     <div class="grp">
@@ -194,8 +204,8 @@ ul.plain li:last-child{border-bottom:none}
     </div>
     <div class="side-foot">
       <label class="chk small"><input type="checkbox" id="demo"> 示範模式（沒有安妮也能看效果）</label>
-      <button id="btnExportXlsx">匯出 Excel</button>
-      <button id="btnExportHtml">匯出成績報告</button>
+      <button id="btnExportXlsx">匯出這場 Excel</button>
+      <button id="btnExportHtml">匯出這場成績卡</button>
       <span class="small muted" id="exportMsg" role="status"></span>
     </div>
   </aside>
@@ -222,18 +232,36 @@ ul.plain li:last-child{border-bottom:none}
       </div>
     </section>
 
+    <!-- history -->
+    <section id="v-history" aria-labelledby="h-history" hidden>
+      <div style="display:flex;flex-direction:column;gap:16px">
+        <div class="title-row"><div><h1 id="h-history">歷史成績</h1><p class="finding" id="histFinding">每考完一場會自動存在這裡，按班級分好。</p></div></div>
+        <div class="tabs" role="tablist" id="histTabs"></div>
+        <div id="histBody"></div>
+      </div>
+    </section>
+
     <!-- settings -->
     <section id="v-settings" aria-labelledby="h-settings" hidden>
       <div style="display:flex;flex-direction:column;gap:16px">
         <div class="title-row"><div><h1 id="h-settings">指南設定</h1><p class="finding">每組指南各自設定次數、標準、配分。配分各組合計須為 100。存在這台裝置上。</p></div>
           <div class="row" style="display:flex;gap:8px"><button id="glAdd">新增指南</button><button id="glReset">恢復預設</button></div></div>
+        <div class="card" id="cloudCard">
+          <h2>雲端備份（Google 試算表＋雲端硬碟）</h2>
+          <p class="small muted" style="margin:0">設定一次就好。每考完一場會自動寫進 Google 試算表（一班一個分頁）、成績卡存進雲端硬碟該班的資料夾。大屏要有網路。</p>
+          <div class="gl-grid">
+            <label class="field"><span>Apps Script 網址</span><input type="text" id="cloudUrl" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off"></label>
+            <label class="field"><span>密語（和 Apps Script 裡設的一樣）</span><input type="text" id="cloudToken" autocomplete="off"></label>
+          </div>
+          <div class="hist-actions"><button id="cloudSave">儲存並測試連線</button><span class="small" id="cloudMsg" role="status"></span></div>
+        </div>
         <div id="glList" style="display:flex;flex-direction:column;gap:12px"></div>
       </div>
     </section>
   </main>
 </div>
 
-<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
 <script>
 (function(){
 'use strict';
@@ -290,7 +318,8 @@ function score(r,g){
 const session={cls:'',glId:guidelines[0].id,handoff:false,running:false,t0:0,elapsed:0,startedAt:null,stations:[]};
 function newRec(){return {comps:[],breaths:[],handoffs:[],raw:null,off:{},peakDepth:0,peakVol:0,lastFrameT:0,
   agg:{compTotal:0,rateOk:0,depthOk:0,recoil:0,dirTotal:0,up:0,down:0,left:0,right:0,respTotal:0,volOk:0,allGood:0},live:{depth:0,vol:0}};}
-for(let i=0;i<N_STATIONS;i++)session.stations.push({no:i+1,seat:'',led:true,status:'idle',port:null,writer:null,reader:null,sim:null,rec:newRec()});
+const labels=store.get('annie.labels',{}); // 卡片 → 安妮編號（例如 1704），存在這台裝置
+for(let i=0;i<N_STATIONS;i++)session.stations.push({no:i+1,seat:'',led:true,status:'idle',port:null,writer:null,reader:null,sim:null,label:labels[i+1]||'',rec:newRec()});
 
 /* ================= 解析安妮資料 ================= */
 const u=(lo,hi)=>hi*100+lo;
@@ -343,8 +372,8 @@ function allGoodCount(r,g){
 }
 
 /* ================= 衍生統計：中斷、位置錯誤區段、換手 ================= */
-function analyse(st){
-  const r=st.rec,g=gl(),c=r.comps;
+function analyse(st,gIn){
+  const r=st.rec,g=gIn||gl(),c=r.comps;
   const pauses=[];
   for(let i=1;i<c.length;i++){const gap=c[i].t-c[i-1].t;if(gap>=PAUSE_MIN){
     const nb=r.breaths.filter(b=>b.t>c[i-1].t&&b.t<=c[i].t).length;
@@ -495,6 +524,7 @@ function stopExam(){
   session.running=false;clearInterval(timerInt);
   session.stations.forEach(st=>{if(st.writer)send(st,0);});
   stopSims();autosave(true);render();
+  saveCurrentToHistory();
   resultSel=session.stations.findIndex(st=>st.rec.comps.length||st.rec.breaths.length);if(resultSel<0)resultSel=0;
   setView('results');
 }
@@ -504,7 +534,7 @@ function fmtT(s){const m=Math.floor(s/60),x=Math.round(s%60);return m?`${m} 分 
 /* ================= 自動暫存 ================= */
 let lastSave=0;
 function snapshot(){return {cls:session.cls,glId:session.glId,handoff:session.handoff,startedAt:session.startedAt,elapsed:session.elapsed,
-  stations:session.stations.map(st=>({seat:st.seat,led:st.led,rec:{comps:st.rec.comps,breaths:st.rec.breaths,handoffs:st.rec.handoffs,agg:st.rec.agg}}))};}
+  stations:session.stations.map(st=>({no:st.no,seat:st.seat,label:st.label,led:st.led,rec:{comps:st.rec.comps,breaths:st.rec.breaths,handoffs:st.rec.handoffs,agg:st.rec.agg}}))};}
 function autosave(force){const now=Date.now();if(!force&&now-lastSave<2000)return;lastSave=now;if(session.demo)return;store.set('annie.session',snapshot());}
 function restore(s){session.cls=s.cls||'';session.glId=s.glId;session.handoff=!!s.handoff;session.startedAt=s.startedAt;session.elapsed=s.elapsed||0;
   s.stations.forEach((x,i)=>{const st=session.stations[i];if(!st)return;st.seat=x.seat||'';st.led=x.led!==false;st.rec=newRec();Object.assign(st.rec,x.rec);});
@@ -517,7 +547,7 @@ function stationShell(st){
   const el=document.createElement('article');el.className='st';el.id='st'+st.no;el.setAttribute('aria-label','安妮 '+st.no);
   const C=2*Math.PI*50;
   el.innerHTML=`
-    <div class="st-head"><span class="dot" data-k="dot"></span><span class="no">安妮 ${st.no}</span><span class="pause num" data-k="pause"></span>
+    <div class="st-head"><span class="dot" data-k="dot"></span><span class="no">安妮 ${st.no}</span><label class="lab"><input type="text" data-k="label" placeholder="編號" aria-label="安妮 ${st.no} 的安妮編號" value="${esc(st.label)}"></label><span class="pause num" data-k="pause"></span>
       <label class="seat"><span>座號</span><input type="text" inputmode="numeric" data-k="seat" aria-label="安妮 ${st.no} 座號" value="${esc(st.seat)}"></label></div>
     <div class="st-body">
       <div class="ring" data-k="ring">
@@ -545,7 +575,8 @@ function stationShell(st){
       <button data-k="hand" hidden>換手</button><button class="ghost" data-k="undo" hidden>復原</button>
       <button data-k="conn">連線</button>
     </div>`.replace('__HEART__','M60 92 C38 76 26 64 26 50 C26 41 33 34 42 34 C50 34 56 39 60 45 C64 39 70 34 78 34 C87 34 94 41 94 50 C94 64 82 76 60 92Z');
-  el.querySelector('[data-k=seat]').addEventListener('input',e=>{st.seat=e.target.value.trim();autosave();});
+  el.querySelector('[data-k=seat]').addEventListener('input',e=>{st.seat=e.target.value.trim();autosave();afterExamEdit();});
+  el.querySelector('[data-k=label]').addEventListener('input',e=>{st.label=e.target.value.trim();labels[st.no]=st.label;store.set('annie.labels',labels);afterExamEdit();});
   el.querySelector('[data-k=led]').addEventListener('change',e=>{st.led=e.target.checked;});
   el.querySelector('[data-k=hand]').addEventListener('click',()=>{st.rec.handoffs.push(st.rec.comps.length);autosave(true);scheduleRender();});
   el.querySelector('[data-k=undo]').addEventListener('click',()=>{st.rec.handoffs.pop();scheduleRender();});
@@ -611,6 +642,11 @@ function renderLive(){
       else if(!on)flags.push('<span class="pill neg">安妮停止傳資料超過 3 秒</span>');
       else if(!f)flags.push(`<span class="pill warn" title="${esc(st.rxLast||'')}">收到 ${b} 位元組，格式對不上</span>`);
       else flags.push(`<span class="pill neu">已收到 ${f} 筆資料</span>`);}
+    // 考試前壓哪具安妮，那張卡片就閃一下，方便對應
+    if(on&&!session.running&&!session.demo&&r.live.depth>8)st.foundAt=performance.now();
+    const found=st.foundAt&&performance.now()-st.foundAt<2500;
+    el.classList.toggle('found',!!found);
+    if(found)flags.unshift('<span class="pill found">我在這裡！</span>');
     q('flags').innerHTML=flags.join('');
     q('hand').hidden=!(session.handoff&&session.running);q('undo').hidden=!(session.handoff&&session.running&&r.handoffs.length);
     const si=q('seat');if(document.activeElement!==si&&si.value!==st.seat)si.value=st.seat;
@@ -626,7 +662,7 @@ function renderLive(){
 
 /* ================= 畫面：成績 ================= */
 let resultSel=0;
-function seatLabel(st){return (session.cls?session.cls+' 班 ':'')+(st.seat?st.seat+' 號':'安妮 '+st.no);}
+function seatLabel(st,cls){cls=cls===undefined?session.cls:cls;return (cls?cls+' 班 ':'')+(st.seat?st.seat+' 號':'安妮 '+st.no);}
 function renderResults(){
   const tabs=$('resTabs');tabs.textContent='';
   const has=session.stations.filter(st=>st.rec.comps.length||st.rec.breaths.length);
@@ -641,7 +677,8 @@ function renderResults(){
   $('resBody').innerHTML=reportHTML(st,a,g,true);
   bindHandoffEdit(st);
 }
-function reportHTML(st,a,g,interactive){
+function reportHTML(st,a,g,interactive,ctx){
+  const handoff=ctx?ctx.handoff:session.handoff;const title=seatLabel(st,ctx?ctx.cls:undefined)+(ctx&&ctx.kind?'・'+ctx.kind:'')+(st.label?'（安妮 '+st.label+'）':'');
   const s=a.score,r=st.rec,n=a.agg.compTotal;
   const row=(k,v,ok)=>`<tr><td>${k}</td><td class="n num">${v}</td></tr>`;
   const accRow=(k,acc,w)=>`<tr><td>${k}</td><td class="n num">${acc.toFixed(0)}%</td><td class="n num muted">${g.mode==='ratio'?w:'—'}</td></tr>`;
@@ -650,12 +687,12 @@ function reportHTML(st,a,g,interactive){
   const pauses=a.pauses.length?a.pauses.map(p=>{const isA=p===a.aed;const red=isA?p.dur>g.aedRed:p.dur>g.pauseRed;
     return `<li><span>${fmtT(p.start)}起・第 ${p.after} 下前${isA?'・<b>AED</b>':p.breaths?`・吹氣 ${p.breaths} 口`:''}</span><span class="pill ${red?'neg':'neu'} num">${p.dur.toFixed(1)} 秒</span></li>`;}).join(''):'<li><span class="muted">沒有超過 2 秒的中斷</span></li>';
   const segList=list=>list.length?list.map(x=>`<li><span>第 ${x.from}${x.to>x.from?'–'+x.to:''} 下・${DIRS[x.dir]}${x.n>1?`（連續 ${x.n} 下）`:''}</span><span class="muted num">${fmtT(x.t)}起</span></li>`).join(''):'<li><span class="muted">位置都正確</span></li>';
-  const posBlock=session.handoff&&a.parts.length>1?a.parts.map(p=>`<h3 style="margin:8px 0 0;font-size:14px;font-weight:500">第 ${p.who} 位・第 ${p.from}–${p.to} 下・壓錯 ${p.errs} 下</h3><ul class="plain">${segList(p.segs)}</ul>`).join(''):`<ul class="plain">${segList(a.segs)}</ul>`;
+  const posBlock=handoff&&a.parts.length>1?a.parts.map(p=>`<h3 style="margin:8px 0 0;font-size:14px;font-weight:500">第 ${p.who} 位・第 ${p.from}–${p.to} 下・壓錯 ${p.errs} 下</h3><ul class="plain">${segList(p.segs)}</ul>`).join(''):`<ul class="plain">${segList(a.segs)}</ul>`;
   return `<div class="split">
   <div class="card">
-    <h2>${esc(seatLabel(st))}</h2>
+    <h2${ctx&&ctx.kind&&ctx.kind!=='正式'?' class="bad-txt"':''}>${esc(title)}</h2>
     <div class="scoreline"><span class="big num">${s.total.toFixed(1)}</span><span class="muted">分</span>
-      <span class="small muted">${esc(g.name)}・${g.mode==='ratio'?'依比例給分':'全對才給分'}・面板${st.led?'開':'關'}</span></div>
+      <span class="small muted">${esc(g.name)}・${g.mode==='ratio'?'依比例給分':'全對才給分'}・面板${st.led?'開':'關'}${ctx&&ctx.when?'・'+esc(ctx.when):''}</span></div>
     <table><thead><tr><th>壓胸 ${g.ratioComp}%</th><th class="n">正確率</th><th class="n">配分</th></tr></thead><tbody>
       ${g.compTarget?accRow('速率 '+g.rateMin+'–'+g.rateMax,s.acc.rate,g.w.rate)+accRow('深度 '+g.depthMin/10+'–'+g.depthMax/10+' 公分',s.acc.depth,g.w.depth)+accRow('完全回彈',s.acc.recoil,g.w.recoil)+accRow('手的位置',s.acc.position,g.w.position)+accRow('次數 '+n+' 下（目標 '+g.compTarget+'）',s.acc.count,g.w.count):'<tr><td colspan="3" class="muted">這組指南不考壓胸</td></tr>'}
       <tr><td><b>壓胸得分</b></td><td class="n num"><b>${s.compPts.toFixed(1)}</b></td><td></td></tr>
@@ -758,39 +795,183 @@ async function save(filename,data){
   catch(e){msg.textContent=e.code==='declined'?'已取消':'無法下載（'+(e.code||e.message)+'）';}
 }
 function doneStations(){return session.stations.filter(st=>st.rec.comps.length||st.rec.breaths.length);}
-$('btnExportXlsx').onclick=()=>{
-  const list=doneStations();if(!list.length){$('exportMsg').textContent='還沒有成績可以匯出';return;}
-  if(!window.XLSX){$('exportMsg').textContent='Excel 元件沒有載入，請重新整理';return;}
-  const g=gl();
-  const rows=list.map(st=>{const a=analyse(st),s=a.score;return {
-    '班級':session.cls,'座號':st.seat,'安妮':st.no,'指南':g.name,'評分方式':g.mode==='ratio'?'依比例給分':'全對才給分','總分':+s.total.toFixed(1),
-    '壓胸得分':+s.compPts.toFixed(1),'吹氣得分':+s.respPts.toFixed(1),'按壓次數':a.agg.compTotal,'速率正確率%':+s.acc.rate.toFixed(0),'深度正確率%':+s.acc.depth.toFixed(0),
-    '回彈正確率%':+s.acc.recoil.toFixed(0),'位置正確率%':+s.acc.position.toFixed(0),'平均深度cm':+(a.avgDepth/10).toFixed(1),'平均速率':Math.round(a.avgRate),
-    '吹氣口數':a.agg.respTotal,'容量正確口數':a.agg.volOk,'過度通氣口數':a.over,'AED中斷秒':a.aed?+a.aed.dur.toFixed(1):'','最長中斷秒':+a.longest.toFixed(1),
-    ['超過'+g.pauseRed+'秒中斷次數']:a.redPauses,'按壓時間占比%':+a.ccf.toFixed(0),'面板顯示':st.led?'開':'關',
+
+/* ================= 歷史成績（存在這台裝置的瀏覽器：IndexedDB） ================= */
+const HDB={_db:null,
+  open(){return this._db||(this._db=new Promise((res,rej)=>{const q=indexedDB.open('annie-history',1);
+    q.onupgradeneeded=()=>q.result.createObjectStore('sessions',{keyPath:'id'});q.onsuccess=()=>res(q.result);q.onerror=()=>rej(q.error);}));},
+  async run(mode,fn){const db=await this.open();return new Promise((res,rej)=>{const t=db.transaction('sessions',mode);const req=fn(t.objectStore('sessions'));
+    t.oncomplete=()=>res(req?req.result:undefined);t.onerror=()=>rej(t.error);t.onabort=()=>rej(t.error);});},
+  put(rec){return this.run('readwrite',st=>st.put(rec));},
+  get(id){return this.run('readonly',st=>st.get(id));},
+  all(){return this.run('readonly',st=>st.getAll());},
+  del(id){return this.run('readwrite',st=>st.delete(id));}};
+const fmtDate=iso=>{const d=new Date(iso);return `${d.getFullYear()}/${String(d.getMonth()+1).padStart(2,'0')}/${String(d.getDate()).padStart(2,'0')} ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`;};
+const seatKey=v=>{v=String(v??'').trim();return v;};
+const seatNum=v=>/^\d+$/.test(String(v))?Number(v):String(v||'');
+function makeRecord(src){
+  const g=src.g||guidelines.find(x=>x.id===src.glId)||gl();
+  const startedAt=src.startedAt||new Date().toISOString();
+  return {id:'s'+Date.parse(startedAt)+'-'+Math.random().toString(36).slice(2,7),cls:(src.cls||'').trim()||'未填班級',g:JSON.parse(JSON.stringify(g)),
+    handoff:!!src.handoff,startedAt,elapsed:src.elapsed||0,demo:!!src.demo,recovered:!!src.recovered,synced:false,
+    stations:src.stations.filter(x=>x.rec&&((x.rec.comps||[]).length||(x.rec.breaths||[]).length)).map(x=>({no:x.no,seat:seatKey(x.seat),label:x.label||'',led:x.led!==false,
+      rec:{comps:x.rec.comps||[],breaths:x.rec.breaths||[],handoffs:x.rec.handoffs||[],agg:x.rec.agg}}))};
+}
+let lastRecordId=null;
+function currentSrc(){return {cls:session.cls,glId:session.glId,handoff:session.handoff,startedAt:session.startedAt,elapsed:session.elapsed,demo:!!session.demo,
+  stations:session.stations.map(st=>({no:st.no,seat:st.seat,label:st.label,led:st.led,rec:st.rec}))};}
+async function saveCurrentToHistory(){
+  const rec=makeRecord(currentSrc());if(!rec.stations.length)return;
+  try{await HDB.put(rec);lastRecordId=rec.id;store.set('annie.session',null);
+    $('exportMsg').textContent='已自動存進「歷史成績」'+(rec.demo?'（示範）':'');syncPending();}
+  catch(e){$('exportMsg').textContent='存進歷史成績失敗：'+e.message+'。請先按「匯出這場 Excel」';}
+}
+// 考完後才改座號、安妮編號或班級：同步更新剛存的那一場
+let editTimer=null;
+function afterExamEdit(){
+  if(session.running||!lastRecordId)return;clearTimeout(editTimer);
+  editTimer=setTimeout(async()=>{const old=await HDB.get(lastRecordId).catch(()=>null);if(!old)return;
+    const rec=makeRecord(currentSrc());rec.id=old.id;rec.g=old.g;rec.startedAt=old.startedAt;rec.demo=old.demo;await HDB.put(rec);syncPending();
+    if(currentView==='history')renderHistory();},1500);
+}
+// 同一班依座號整理：第一次＝正式，之後依序＝補考1、補考2…
+function classAttempts(records,cls){
+  const m=new Map();
+  records.filter(r=>r.cls===cls).sort((x,y)=>x.startedAt<y.startedAt?-1:1).forEach(r=>r.stations.forEach(s=>{
+    const k=s.seat?s.seat:('未填座號・'+fmtDate(r.startedAt)+'・安妮'+s.no);if(!m.has(k))m.set(k,[]);m.get(k).push({rec:r,s});}));
+  return [...m.entries()].sort((x,y)=>{const a=seatNum(x[0]),b=seatNum(y[0]);return typeof a==='number'&&typeof b==='number'?a-b:String(a).localeCompare(String(b),'zh-Hant');});
+}
+const kindLabel=i=>i===0?'正式':'補考'+i;
+function rowFor(rec,s,kind){
+  const g=rec.g,a=analyse(s,g),sc=a.score;
+  return {'班級':rec.cls,'座號':seatNum(s.seat),'次別':kind,'考試時間':fmtDate(rec.startedAt),'安妮':s.no,'安妮編號':s.label||'','指南':g.name,
+    '評分方式':g.mode==='ratio'?'依比例給分':'全對才給分','總分':+sc.total.toFixed(1),'壓胸得分':+sc.compPts.toFixed(1),'吹氣得分':+sc.respPts.toFixed(1),
+    '按壓次數':a.agg.compTotal,'速率正確率%':+sc.acc.rate.toFixed(0),'深度正確率%':+sc.acc.depth.toFixed(0),'回彈正確率%':+sc.acc.recoil.toFixed(0),
+    '位置正確率%':+sc.acc.position.toFixed(0),'平均深度cm':+(a.avgDepth/10).toFixed(1),'平均速率':Math.round(a.avgRate),'吹氣口數':a.agg.respTotal,
+    '容量正確口數':a.agg.volOk,'過度通氣口數':a.over,'AED中斷秒':a.aed?+a.aed.dur.toFixed(1):'','最長中斷秒':+a.longest.toFixed(1),
+    '超過標紅秒數的其他中斷次數':a.redPauses,'按壓時間占比%':+a.ccf.toFixed(0),'面板顯示':s.led?'開':'關',
     '位置錯誤區段':a.segs.map(x=>`第${x.from}${x.to>x.from?'-'+x.to:''}下${DIRS[x.dir]}`).join('；'),
-    '換手':session.handoff?a.parts.map(p=>`第${p.who}位 第${p.from}-${p.to}下 錯${p.errs}`).join('；'):'不需換手'};});
-  const pz=[];list.forEach(st=>{const a=analyse(st);a.pauses.forEach(p=>pz.push({'班級':session.cls,'座號':st.seat,'開始於':fmtT(p.start),'第幾下之前':p.after,'秒數':+p.dur.toFixed(1),'類型':p===a.aed?'AED':p.breaths?'吹氣':'其他'}));});
-  const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(rows),'成績');XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(pz.length?pz:[{'說明':'沒有中斷'}]),'中斷明細');
-  const out=XLSX.write(wb,{bookType:'xlsx',type:'array'});save(fname('xlsx'),new Uint8Array(out));
-};
-$('btnExportHtml').onclick=()=>{
-  const list=doneStations();if(!list.length){$('exportMsg').textContent='還沒有成績可以匯出';return;}
-  const g=gl();const css=document.querySelector('style').textContent;
-  const pages=list.map(st=>`<section class="page">${reportHTML(st,analyse(st),g,false)}</section>`).join('');
-  const doc=`<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><title>${esc(fname('html'))}</title><style>${css}
+    '換手':rec.handoff?a.parts.map(p=>`第${p.who}位 第${p.from}-${p.to}下 錯${p.errs}`).join('；'):'不需換手'};
+}
+function pauseRows(rec,s,kind){const a=analyse(s,rec.g);return a.pauses.map(p=>({'班級':rec.cls,'座號':seatNum(s.seat),'次別':kind,'考試時間':fmtDate(rec.startedAt),
+  '開始於':fmtT(p.start),'第幾下之前':p.after,'秒數':+p.dur.toFixed(1),'類型':p===a.aed?'AED':p.breaths?'吹氣':'其他'}));}
+// 一組 [{rec,s,kind}] → Excel（補考列用紅字）
+async function buildXlsx(items){
+  if(!window.ExcelJS)throw new Error('Excel 元件沒有載入，請確認有網路後重新整理');
+  const wb=new ExcelJS.Workbook();
+  const add=(name,rows,red)=>{const ws=wb.addWorksheet(name);const keys=rows.length?Object.keys(rows[0]):['說明'];
+    ws.columns=keys.map(k=>({header:k,key:k,width:Math.max(8,Math.min(36,k.length*2+4))}));ws.getRow(1).font={bold:true};ws.views=[{state:'frozen',ySplit:1}];
+    (rows.length?rows:[{'說明':'沒有資料'}]).forEach(r=>{const row=ws.addRow(r);if(red&&String(r['次別']||'').startsWith('補考'))row.font={color:{argb:'FFD42A2A'}};});};
+  add('成績',items.map(x=>rowFor(x.rec,x.s,x.kind)),true);
+  add('中斷明細',items.flatMap(x=>pauseRows(x.rec,x.s,x.kind)),true);
+  return new Uint8Array(await wb.xlsx.writeBuffer());
+}
+function cardsDoc(items,heading){
+  const css=document.querySelector('style').textContent;
+  const pages=items.map(x=>`<section class="page">${reportHTML(x.s,analyse(x.s,x.rec.g),x.rec.g,false,{cls:x.rec.cls,handoff:x.rec.handoff,kind:x.kind,when:fmtDate(x.rec.startedAt)})}</section>`).join('');
+  return `<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><title>${esc(heading)}</title><style>${css}
   body{padding:24px} .page{page-break-after:always;margin-bottom:32px} @media print{body{padding:0}.page{margin:0}} @page{size:A4 landscape;margin:10mm}</style></head>
-  <body><p class="small muted">${esc(session.cls||'')} 班・${esc(g.name)}・${esc(new Date(session.startedAt||Date.now()).toLocaleString('zh-TW'))}・用瀏覽器開啟後可列印或另存 PDF（一人一頁）</p>${pages}</body></html>`;
-  save(fname('html'),doc);
+  <body><p class="small muted">${esc(heading)}・用瀏覽器開啟後可列印或另存 PDF（一人一頁；補考的標題是紅字）</p>${pages}</body></html>`;
+}
+const dateStr=iso=>{const d=new Date(iso||Date.now());return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;};
+async function itemsForRecord(rec){ // 這一場的每個人，次別依全班歷史判斷
+  const all=await HDB.all().catch(()=>[]);if(!all.find(r=>r.id===rec.id))all.push(rec);
+  const out=[];classAttempts(all,rec.cls).forEach(([k,list])=>list.forEach((x,i)=>{if(x.rec.id===rec.id)out.push({...x,kind:kindLabel(i)});}));return out;
+}
+$('btnExportXlsx').onclick=async()=>{
+  if(!doneStations().length){$('exportMsg').textContent='還沒有成績可以匯出';return;}
+  try{const rec=makeRecord(currentSrc());const items=await itemsForRecord(rec);save(fname('xlsx'),await buildXlsx(items));}catch(e){$('exportMsg').textContent=e.message;}
 };
+$('btnExportHtml').onclick=async()=>{
+  if(!doneStations().length){$('exportMsg').textContent='還沒有成績可以匯出';return;}
+  const rec=makeRecord(currentSrc());const items=await itemsForRecord(rec);save(fname('html'),cardsDoc(items,`${rec.cls} 班・${rec.g.name}・${fmtDate(rec.startedAt)}`));
+};
+
+/* ================= 畫面：歷史成績 ================= */
+let histCls=null,histPick=null,histConfirm=null;
+async function renderHistory(){
+  const all=(await HDB.all().catch(()=>[]));
+  const tabs=$('histTabs'),body=$('histBody');tabs.textContent='';
+  if(!all.length){body.innerHTML='<div class="card"><h2>還沒有歷史成績</h2><p class="muted" style="margin:0">每考完一場，成績和成績卡會自動存在這裡，下一班進來考也不會不見。</p></div>';
+    $('histFinding').textContent='每考完一場會自動存在這裡，按班級分好。';return;}
+  const classes=[...new Set(all.map(r=>r.cls))].sort((a,b)=>String(a).localeCompare(String(b),'zh-Hant',{numeric:true}));
+  if(!classes.includes(histCls))histCls=classes.includes(session.cls)?session.cls:classes[0];
+  classes.forEach(c=>{const b=document.createElement('button');b.setAttribute('role','tab');b.setAttribute('aria-selected',String(c===histCls));b.textContent=c+(c==='未填班級'?'':' 班');
+    b.onclick=()=>{histCls=c;histPick=null;renderHistory();};tabs.appendChild(b);});
+  const recs=all.filter(r=>r.cls===histCls).sort((x,y)=>x.startedAt<y.startedAt?-1:1);
+  const groups=classAttempts(all,histCls);
+  const unsynced=all.filter(r=>!r.demo&&!r.synced).length;const cloudOn=!!cloud.url;
+  $('histFinding').innerHTML=`${esc(histCls)}${histCls==='未填班級'?'':' 班'}：<b>${groups.length}</b> 位同學、<b>${recs.length}</b> 場考試`+
+    (cloudOn?(unsynced?`｜<span class="bad-txt">${unsynced} 場還沒備份到雲端</span>`:'｜<span class="ok-txt">全部已備份到雲端</span>'):'｜尚未設定雲端備份（到「指南設定」設定）');
+  let rows='';
+  groups.forEach(([k,list])=>list.forEach((x,i)=>{const a=analyse(x.s,x.rec.g);const id=x.rec.id+'|'+x.s.no;
+    rows+=`<tr class="pick${i?' retake':''}${histPick===id?' sel':''}" data-pick="${esc(id)}"><td>${i?'↳ ':''}${esc(x.s.seat||'未填')}</td><td>${kindLabel(i)}</td><td class="n num">${a.score.total.toFixed(1)}</td>
+      <td class="num">${fmtDate(x.rec.startedAt)}</td><td>${esc(x.rec.g.name)}</td><td>${esc(x.s.label||('安妮 '+x.s.no))}</td></tr>`;}));
+  const sessRows=recs.map(r=>`<tr><td class="num">${fmtDate(r.startedAt)}${r.demo?'（示範）':''}${r.recovered?'（意外中斷後救回）':''}</td><td>${esc(r.g.name)}</td><td class="n num">${r.stations.length}</td>
+    <td>${r.demo?'<span class="muted">不備份</span>':r.synced?'<span class="ok-txt">已備份</span>':`<span class="bad-txt">未備份${r.syncError?'（'+esc(r.syncError)+'）':''}</span>`}</td>
+    <td><button data-del="${esc(r.id)}">${histConfirm===r.id?'確定刪除這場？':'刪除'}</button></td></tr>`).join('');
+  let card='';
+  if(histPick){const [rid,no]=histPick.split('|');groups.forEach(([k,list])=>list.forEach((x,i)=>{if(x.rec.id===rid&&String(x.s.no)===no)
+    card=reportHTML(x.s,analyse(x.s,x.rec.g),x.rec.g,false,{cls:x.rec.cls,handoff:x.rec.handoff,kind:kindLabel(i),when:fmtDate(x.rec.startedAt)});}));}
+  body.innerHTML=`<div class="card">
+    <div class="hist-actions"><button class="primary" id="hXlsx">匯出全班 Excel</button><button id="hCards">匯出全班成績卡</button>${cloudOn?'<button id="hSync">立即備份到雲端</button>':''}<span class="small muted" id="hMsg" role="status"></span></div>
+    <div style="overflow-x:auto"><table><thead><tr><th>座號</th><th>次別</th><th class="n">總分</th><th>考試時間</th><th>指南</th><th>安妮</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <p class="small muted" style="margin:0">紅字是補考。點任一列可以看那一次的成績卡。</p></div>
+    ${card}
+    <div class="card"><h2>${esc(histCls)}${histCls==='未填班級'?'':' 班'}的考試場次</h2>
+    <div style="overflow-x:auto"><table><thead><tr><th>時間</th><th>指南</th><th class="n">人數</th><th>雲端</th><th></th></tr></thead><tbody>${sessRows}</tbody></table></div>
+    <p class="small muted" style="margin:0">練習或考錯的場次可以刪除；刪除只影響這台裝置，雲端試算表要另外刪。</p></div>`;
+  body.querySelectorAll('[data-pick]').forEach(tr=>tr.onclick=()=>{histPick=histPick===tr.dataset.pick?null:tr.dataset.pick;renderHistory();});
+  body.querySelectorAll('[data-del]').forEach(b=>b.onclick=async()=>{const id=b.dataset.del;if(histConfirm!==id){histConfirm=id;renderHistory();return;}
+    histConfirm=null;await HDB.del(id);if(lastRecordId===id)lastRecordId=null;histPick=null;renderHistory();});
+  const items=[];groups.forEach(([k,list])=>list.forEach((x,i)=>items.push({...x,kind:kindLabel(i)})));
+  const name=ext=>`${histCls}_CPR考核_全班_${dateStr()}.${ext}`;
+  $('hXlsx').onclick=async()=>{try{await save(name('xlsx'),await buildXlsx(items));$('hMsg').textContent='已匯出 '+name('xlsx');}catch(e){$('hMsg').textContent=e.message;}};
+  $('hCards').onclick=async()=>{await save(name('html'),cardsDoc(items,`${histCls} 班・全班成績卡・${dateStr()}`));$('hMsg').textContent='已匯出 '+name('html');};
+  if($('hSync'))$('hSync').onclick=async()=>{$('hMsg').textContent='備份中…';const n=await syncPending(true);$('hMsg').textContent=n.fail?`有 ${n.fail} 場備份失敗，請看場次列表的原因`:`已備份 ${n.ok} 場`;renderHistory();};
+}
+
+/* ================= 雲端備份（Google Apps Script） ================= */
+const cloud=store.get('annie.cloud',{url:'',token:''});
+$('cloudUrl').value=cloud.url||'';$('cloudToken').value=cloud.token||'';
+async function cloudPost(payload){
+  const res=await fetch(cloud.url,{method:'POST',body:JSON.stringify({...payload,token:cloud.token||''})}); // text/plain：不觸發預檢
+  const j=await res.json().catch(()=>({ok:false,error:'回應看不懂（網址可能不對）'}));
+  if(!j.ok)throw new Error(j.error||'備份失敗');return j;
+}
+$('cloudSave').onclick=async()=>{
+  cloud.url=$('cloudUrl').value.trim();cloud.token=$('cloudToken').value.trim();store.set('annie.cloud',cloud);
+  const m=$('cloudMsg');if(!cloud.url){m.className='small muted';m.textContent='已清除雲端備份設定';return;}
+  m.className='small muted';m.textContent='測試中…';
+  try{const j=await cloudPost({action:'ping'});m.className='small ok-txt';m.textContent=j.msg||'連線成功';syncPending();}
+  catch(e){m.className='small bad-txt';m.textContent='連不上：'+e.message;}
+};
+let syncing=false;
+async function syncPending(force){
+  const res={ok:0,fail:0};if(!cloud.url||(syncing&&!force))return res;syncing=true;
+  try{
+    const all=await HDB.all().catch(()=>[]);
+    for(const rec of all.filter(r=>!r.demo&&!r.synced).sort((x,y)=>x.startedAt<y.startedAt?-1:1)){
+      try{const items=await itemsForRecord(rec);
+        await cloudPost({action:'session',sessionId:rec.id,cls:rec.cls,startedAt:rec.startedAt,
+          rows:items.map(x=>rowFor(x.rec,x.s,x.kind)),pauses:items.flatMap(x=>pauseRows(x.rec,x.s,x.kind)),
+          fileName:`${rec.cls}_${fmtDate(rec.startedAt).replace(/[\/: ]/g,'')}_成績卡.html`,html:cardsDoc(items,`${rec.cls} 班・${rec.g.name}・${fmtDate(rec.startedAt)}`)});
+        rec.synced=true;delete rec.syncError;res.ok++;}
+      catch(e){rec.syncError=e.message==='Failed to fetch'?'沒有網路或網址不對':e.message;res.fail++;}
+      await HDB.put(rec);
+    }
+  }finally{syncing=false;}
+  if(currentView==='history')renderHistory();
+  return res;
+}
 
 /* ================= 介面綁定 ================= */
 let currentView='monitor';
-function setView(v){currentView=v;document.querySelector('.app').classList.toggle('dash',v==='monitor');['monitor','results','settings'].forEach(k=>{$('v-'+k).hidden=k!==v;});
+function setView(v){currentView=v;document.querySelector('.app').classList.toggle('dash',v==='monitor');['monitor','results','history','settings'].forEach(k=>{$('v-'+k).hidden=k!==v;});
   document.querySelectorAll('.nav button').forEach(b=>b.setAttribute('aria-current',b.dataset.view===v?'page':'false'));
-  if(v==='results')renderResults();if(v==='settings')renderSettings();}
+  if(v==='results')renderResults();if(v==='settings')renderSettings();if(v==='history')renderHistory();}
 document.querySelectorAll('.nav button').forEach(b=>b.onclick=()=>setView(b.dataset.view));
-$('cls').addEventListener('input',e=>{session.cls=e.target.value.trim();autosave();if(currentView==='results')renderResults();});
+$('cls').addEventListener('input',e=>{session.cls=e.target.value.trim();autosave();afterExamEdit();if(currentView==='results')renderResults();});
 $('glSel').addEventListener('change',e=>{session.glId=e.target.value;render();});
 $('handoffOn').addEventListener('change',e=>{session.handoff=e.target.checked;render();});
 $('ledAllOn').onclick=()=>{if(session.running)return;session.stations.forEach(st=>st.led=true);document.querySelectorAll('[data-k=led]').forEach(x=>x.checked=true);renderLive();};
@@ -805,12 +986,17 @@ $('demo').addEventListener('change',e=>{
 if(!serialOK){$('serialBanner').hidden=false;$('serialBanner').textContent='這台裝置的瀏覽器不能直接連安妮。可以用「示範模式」看效果；正式考試請用 Android 或電腦的 Chrome。';}
 fillGlSel();render();
 const saved=store.get('annie.session',null);
-if(saved&&saved.stations&&saved.stations.some(s=>s.rec&&s.rec.comps&&s.rec.comps.length)){
-  $('restoreText').textContent=`找到上一場沒匯出的紀錄（${saved.cls||'未填班級'}，${new Date(saved.startedAt).toLocaleString('zh-TW')}）。`;$('restoreBanner').hidden=false;
-  $('btnRestore').onclick=()=>{restore(saved);$('restoreBanner').hidden=true;setView('results');};
-  $('btnDiscard').onclick=()=>{store.set('annie.session',null);$('restoreBanner').hidden=true;};
+if(saved&&saved.stations&&saved.stations.some(x=>x.rec&&x.rec.comps&&x.rec.comps.length)){
+  const rec=makeRecord({...saved,recovered:true,stations:saved.stations.map((x,i)=>({no:x.no||i+1,seat:x.seat,label:x.label||labels[i+1]||'',led:x.led,rec:x.rec}))});
+  HDB.put(rec).then(()=>{store.set('annie.session',null);
+    $('restoreText').textContent=`上一場（${rec.cls}，${fmtDate(rec.startedAt)}）在考試中意外中斷，紀錄已自動存進「歷史成績」。`;
+    $('btnRestore').textContent='去看看';$('btnDiscard').textContent='知道了';$('restoreBanner').hidden=false;
+    $('btnRestore').onclick=()=>{$('restoreBanner').hidden=true;histCls=rec.cls;setView('history');};
+    $('btnDiscard').onclick=()=>{$('restoreBanner').hidden=true;};}).catch(()=>{});
 }
-window.__annie={session,score,analyse,guidelines,startExam,stopExam,setView,DEFAULT_GL};
+setTimeout(()=>syncPending(),3000);
+window.addEventListener('online',()=>syncPending());
+window.__annie={session,score,analyse,guidelines,startExam,stopExam,setView,DEFAULT_GL,HDB,makeRecord,classAttempts,rowFor,buildXlsx,syncPending,cloud};
 })();
 </script>
 
