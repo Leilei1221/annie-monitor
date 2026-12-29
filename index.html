@@ -72,6 +72,7 @@ h1{font-size:var(--fs-title);font-weight:700;margin:0;letter-spacing:-.01em}
 /* ---------- stations：手繪白板（白底、粗黑框、彩色白板筆，給老花散光好讀） ---------- */
 .app.dash{--d-good:#1e9a4f;--d-warn:#d97a00;--d-bad:#d42a2a;--d-pause:#1c6fd6;--d-idle:#9aa0a6;--d-note:#fff1a6;--d-ink:#1c1f24}
 .stations{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+@media (min-width:1500px){.stations{grid-template-columns:repeat(4,minmax(0,1fr))}} /* 大屏（例如 LG CreateBoard）4×2 */
 .st{background:#fff;border:2.5px solid var(--d-ink);border-radius:var(--sketch);display:flex;flex-direction:column;min-width:0;--c:var(--d-idle)}
 .st:nth-child(even){border-radius:var(--sketch2)}
 .st[data-state=good]{--c:var(--d-good)} .st[data-state=warn]{--c:var(--d-warn)} .st[data-state=bad]{--c:var(--d-bad)}
@@ -239,7 +240,7 @@ ul.plain li:last-child{border-bottom:none}
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const SPP='00001101-0000-1000-8000-00805f9b34fb';
-const N_STATIONS=6;
+const N_STATIONS=8; // 一台裝置的藍牙最多同時連 7 個；第 8 格給兩台分擔或替換用
 const PAUSE_MIN=2.0; // 秒：兩下按壓間隔超過這個值才算中斷
 const DIRS={up:'偏上',down:'偏下',left:'偏左',right:'偏右'};
 const store={get(k,d){try{const v=localStorage.getItem(k);return v?JSON.parse(v):d;}catch(e){return d;}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v));}catch(e){}}};
@@ -797,7 +798,7 @@ $('ledAllOff').onclick=()=>{if(session.running)return;session.stations.forEach(s
 $('btnStart').onclick=startExam;$('btnStop').onclick=stopExam;
 $('demo').addEventListener('change',e=>{
   if(session.running)stopExam();session.demo=e.target.checked;stopSims();
-  if(session.demo){const seats=['3','8','12','17','21',''];session.stations.forEach((st,i)=>{st.seat=seats[i];st.rec=newRec();st.status=i<5?'on':'idle';st.led=i!==2;});if(!session.cls){session.cls='305';$('cls').value='305';}}
+  if(session.demo){const seats=['3','8','12','17','21','','',''];session.stations.forEach((st,i)=>{st.seat=seats[i]||'';st.rec=newRec();st.status=i<5?'on':'idle';st.led=i!==2;});if(!session.cls){session.cls='305';$('cls').value='305';}}
   else session.stations.forEach(st=>{st.status=st.port?'on':'idle';st.rec=newRec();});
   document.querySelectorAll('[data-k=led]').forEach((x,i)=>x.checked=session.stations[i].led);
   setView('monitor');render();});
