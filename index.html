@@ -222,6 +222,11 @@ ul.plain li:last-child{border-bottom:none}
       <button id="btnArrange">調整卡片位置</button>
       <label class="chk"><input type="checkbox" id="handoffOn"> 本次考試需要換手</label>
     </div>
+    <div class="grp" id="linkGrp" hidden>
+      <h3>眼鏡即時連線</h3>
+      <label class="chk"><input type="checkbox" id="linkOn"> 把按壓次數傳給眼鏡</label>
+      <span class="small muted" id="linkMsg" role="status">打勾後，每張安妮卡片會出現配對碼。只傳數字，不傳座號。</span>
+    </div>
     <div class="grp">
       <h3>安妮面板顯示</h3>
       <div class="row"><button id="ledAllOn">全開</button><button id="ledAllOff">全關</button></div>
@@ -400,6 +405,7 @@ function makeParser(st){
     buf=buf.slice(i);};
 }
 function onFrame(st,f){
+  linkFrame(st,f);
   const r=st.rec;const t=session.running?(performance.now()-session.t0)/1000:0;
   r.live.depth=Math.max(0,f.depth);r.live.vol=f.vol;r.lastFrameT=performance.now();
   // 新款安妮會回報它目前收到的指令；連續 20 筆跟我們送的不一樣，就再送一次（原廠 App 也這樣做）
@@ -438,6 +444,32 @@ function onFrame(st,f){
 }
 function allGoodCount(r,g){
   return r.comps.filter(c=>(!g.all.depth||c.depthOk)&&(!g.all.rate||c.rateOk)&&(!g.all.recoil||c.recoil)&&(!g.all.position||!c.dir)).length;
+}
+
+/* ================= 眼鏡即時連線（急救王國眼鏡版） =================
+ * 只送三個數字：n 累計按壓次數、r 目前速率、s 這次開頁的編號。不送班級、座號、姓名，轉送服務也不留資料。
+ * LINK.url 空白＝還沒開啟，畫面上不會出現這一區。 */
+const LINK={url:'https://fcstpyiggvhduaztwlrf.supabase.co',key:'sb_publishable_6Xo2ujpvxUS3fblNYpw7iA_2No_Ja34'};
+{const q=new URLSearchParams(location.search).get('relay');if(q&&['localhost','127.0.0.1'].includes(location.hostname)){LINK.url=q;LINK.key='local';}}  // 本機測試用
+const link={on:false,ws:null,ref:0,hb:null,again:null,tries:0,last:null,sid:Math.random().toString(36).slice(2,8),
+  base:String(10000+crypto.getRandomValues(new Uint32Array(1))[0]%90000)};
+const linkCode=no=>link.base+no;const linkTopic=no=>'realtime:annie-'+linkCode(no);
+function linkSend(topic,event,payload){if(link.ws&&link.ws.readyState===1)link.ws.send(JSON.stringify({topic,event,payload,ref:String(++link.ref),join_ref:'1'}));}
+function linkMsg(t){$('linkMsg').textContent=t;}
+function linkOpen(){
+  link.on=true;linkMsg('連線中…');const ws=link.ws=new WebSocket(LINK.url.replace(/^http/,'ws').replace(/\/$/,'')+'/realtime/v1/websocket?apikey='+encodeURIComponent(LINK.key)+'&vsn=1.0.0');
+  ws.onopen=()=>{link.tries=0;session.stations.forEach(st=>linkSend(linkTopic(st.no),'phx_join',{config:{broadcast:{ack:false,self:false},presence:{key:''},postgres_changes:[],private:false}}));
+    clearInterval(link.hb);link.hb=setInterval(()=>linkSend('phoenix','heartbeat',{}),20000);linkMsg('已連線。把卡片上的配對碼填進眼鏡。');};
+  ws.onclose=()=>{clearInterval(link.hb);if(!link.on||link.ws!==ws)return;linkMsg('連線中斷，自動重連中…');link.again=setTimeout(linkOpen,Math.min(8000,800*2**link.tries++));};
+}
+function linkOff(){link.on=false;clearTimeout(link.again);clearInterval(link.hb);if(link.ws)link.ws.close();linkMsg('已關閉');render();}
+// 每次收到安妮資料就算一次；有新的按壓馬上送（每台每秒最多約 5 次），沒有新按壓每秒報一次平安
+function linkFrame(st,f){
+  const k=st.lk||(st.lk={n:0,raw:null,off:0,sent:-1,at:0,ts:[]});
+  if(k.raw!==null)k.n+=f.comp<k.raw?f.comp:f.comp-k.raw;const now=performance.now();if(k.raw!==null&&f.comp!==k.raw){k.ts.push(now);if(k.ts.length>6)k.ts.shift();}k.raw=f.comp;
+  if(!link.on||now-k.at<(k.n!==k.sent?200:1000))return;
+  const a=k.ts,live=a.length>2&&now-a[a.length-1]<2000,rate=live?Math.round((a.length-1)/(a[a.length-1]-a[0])*60000):0;
+  k.sent=k.n;k.at=now;link.last={n:k.n,r:rate,s:link.sid};linkSend(linkTopic(st.no),'broadcast',{type:'broadcast',event:'c',payload:link.last});
 }
 
 /* ================= 衍生統計：中斷、位置錯誤區段、換手 ================= */
@@ -650,6 +682,7 @@ function stationShell(st){
   el.innerHTML=`
     <div class="st-head"><span class="dot" data-k="dot"></span><span class="no">安妮 ${st.no}</span><label class="lab"><input type="text" data-k="label" placeholder="編號" aria-label="安妮 ${st.no} 的安妮編號" value="${esc(st.label)}"></label><span class="pause num" data-k="pause"></span>
       <label class="seat"><span>座號</span><input type="text" inputmode="numeric" data-k="seat" aria-label="安妮 ${st.no} 座號" value="${esc(st.seat)}"></label></div>
+    <div class="num" data-k="pair" hidden style="padding:4px 14px;font-weight:700"></div>
     <div class="st-body">
       <div class="ring" data-k="ring">
         <svg viewBox="0 0 120 120" aria-hidden="true"><defs><filter id="rough${st.no}" x="-10%" y="-10%" width="120%" height="120%"><feTurbulence type="fractalNoise" baseFrequency="0.035" numOctaves="2" seed="${st.no}"/><feDisplacementMap in="SourceGraphic" scale="3.2"/></filter></defs><g filter="url(#rough${st.no})">
@@ -774,6 +807,7 @@ function renderLive(){
     // 手位置十字燈
     q('cross').querySelectorAll('i').forEach(i=>{const d=i.dataset.d;
       const c=!session.running||!last||pausing?'':(d==='center'?(last.dir?'':'lit-ok'):(last.dir===d?'lit-bad':''));if(i.className!==c)i.className=c;});
+    q('pair').hidden=!link.on;setText(q('pair'),'眼鏡配對碼 '+linkCode(st.no));
     setText(q('pause'),pausing?fmtClock(sinceLast):'');
     if(pausing&&(!worst||sinceLast>worst.s))worst={s:sinceLast,no:st.no,seat:st.seat};
     const flags=[];
@@ -1185,6 +1219,7 @@ $('stations').addEventListener('click',e=>{
   layoutStations();},true);
 $('ledAllOn').onclick=()=>{if(session.running)return;session.stations.forEach(st=>st.led=true);document.querySelectorAll('[data-k=led]').forEach(x=>x.checked=true);renderLive();};
 $('ledAllOff').onclick=()=>{if(session.running)return;session.stations.forEach(st=>st.led=false);document.querySelectorAll('[data-k=led]').forEach(x=>x.checked=false);renderLive();};
+$('linkGrp').hidden=!LINK.url;$('linkOn').onchange=e=>{if(e.target.checked){linkOpen();render();}else linkOff();};
 $('btnStart').onclick=startExam;$('btnStop').onclick=stopExam;
 $('bbStart').onclick=startExam;$('bbStop').onclick=stopExam;$('bbExit').onclick=leaveBig;$('btnBig').onclick=enterBig;
 $('demo').addEventListener('change',e=>{
@@ -1206,7 +1241,7 @@ if(saved&&saved.stations&&saved.stations.some(x=>x.rec&&x.rec.comps&&x.rec.comps
 }
 setTimeout(()=>syncPending(),3000);
 window.addEventListener('online',()=>syncPending());
-window.__annie={session,score,analyse,makeParser,packet,handshake,onFrame,newRec,decode,guidelines,startExam,stopExam,setView,DEFAULT_GL,HDB,makeRecord,classAttempts,rowFor,buildXlsx,syncPending,cloud};
+window.__annie={linkCode,linkOff,get linkLast(){return link.last;},session,score,analyse,makeParser,packet,handshake,onFrame,newRec,decode,guidelines,startExam,stopExam,setView,DEFAULT_GL,HDB,makeRecord,classAttempts,rowFor,buildXlsx,syncPending,cloud};
 })();
 </script>
 
