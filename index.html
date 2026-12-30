@@ -80,8 +80,13 @@ tr.pick{cursor:pointer} tr.pick:hover td{background:var(--raised)} tr.sel td{bac
 
 /* ---------- stations：手繪白板（白底、粗黑框、彩色白板筆，給老花散光好讀） ---------- */
 .app.dash{--d-good:#1e9a4f;--d-warn:#d97a00;--d-bad:#d42a2a;--d-pause:#1c6fd6;--d-idle:#9aa0a6;--d-note:#fff1a6;--d-ink:#1c1f24}
-.stations{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
-@media (min-width:1500px){.stations{grid-template-columns:repeat(4,minmax(0,1fr))}} /* 大屏（例如 LG CreateBoard）4×2 */
+.stations{display:flex;flex-direction:column;gap:16px;--cols:4}
+/* 依教室擺法一排一排放；每張卡片一樣寬，張數少的那排置中 */
+.st-row{display:flex;gap:16px;justify-content:center;flex-wrap:wrap}
+.st-row>.st{flex:0 0 calc((100% - (var(--cols) - 1) * 16px) / var(--cols));min-width:280px}
+.st.move-pick{outline:5px dashed var(--d-pause,#1c6fd6);outline-offset:3px}
+.arranging .st{cursor:pointer}
+.arranging .st *{pointer-events:none}
 .st{background:#fff;border:2.5px solid var(--d-ink);border-radius:var(--sketch);display:flex;flex-direction:column;min-width:0;--c:var(--d-idle)}
 .st:nth-child(even){border-radius:var(--sketch2)}
 .st[data-state=good]{--c:var(--d-good)} .st[data-state=warn]{--c:var(--d-warn)} .st[data-state=bad]{--c:var(--d-bad)}
@@ -153,7 +158,7 @@ ul.plain li:last-child{border-bottom:none}
 .sum.bad{color:var(--negative)}
 
 /* ---------- phone / portrait ---------- */
-@media (max-width:1100px){.stations{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
 @media (max-width:900px){.split{grid-template-columns:minmax(0,1fr)}}
 @media (max-width:760px){
   .app{grid-template-columns:minmax(0,1fr)}
@@ -166,7 +171,7 @@ ul.plain li:last-child{border-bottom:none}
   .side-foot{margin-top:0;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
   .side-foot label,.side-foot #exportMsg{grid-column:1/-1}
   .canvas{padding:20px max(16px,env(safe-area-inset-right,0px)) 32px max(16px,env(safe-area-inset-left,0px))}
-  .stations{grid-template-columns:minmax(0,1fr)}
+  .st-row>.st{flex-basis:100%;min-width:0}
 }
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
@@ -190,6 +195,10 @@ ul.plain li:last-child{border-bottom:none}
       <h3>這場考試</h3>
       <div class="field"><span>班級</span><input type="text" id="cls" inputmode="numeric" placeholder="例如 305"></div>
       <div class="field"><span>指南</span><select id="glSel"></select></div>
+      <div class="field"><span>這次用幾具安妮</span><select id="cardCount"><option value="1">1 具</option><option value="2">2 具</option><option value="3">3 具</option><option value="4">4 具</option><option value="5">5 具</option><option value="6">6 具</option><option value="7">7 具</option><option value="8">8 具</option></select></div>
+      <div class="field"><span>卡片排法（依教室安妮擺法）</span><select id="rowPattern"></select></div>
+      <input type="text" id="rowCustom" placeholder="自訂，例如 2,3,2" hidden aria-label="自訂每排張數">
+      <button id="btnArrange">調整卡片位置</button>
       <label class="chk"><input type="checkbox" id="handoffOn"> 本次考試需要換手</label>
     </div>
     <div class="grp">
@@ -219,6 +228,7 @@ ul.plain li:last-child{border-bottom:none}
         </div>
         <div class="banner" id="restoreBanner" hidden><span id="restoreText"></span><button id="btnRestore">找回</button><button class="ghost" id="btnDiscard">捨棄</button></div>
         <div class="banner" id="serialBanner" hidden></div>
+        <div class="banner" id="arrangeBanner" hidden>調整位置中：先點一張卡片，再點另一張，兩張就會互換位置。<button id="btnArrangeDone">完成</button></div>
         <div class="stations" id="stations"></div>
       </div>
     </section>
@@ -318,6 +328,11 @@ function score(r,g){
 const session={cls:'',glId:guidelines[0].id,handoff:false,running:false,t0:0,elapsed:0,startedAt:null,stations:[]};
 function newRec(){return {comps:[],breaths:[],handoffs:[],raw:null,off:{},peakDepth:0,peakVol:0,lastFrameT:0,
   agg:{compTotal:0,rateOk:0,depthOk:0,recoil:0,dirTotal:0,up:0,down:0,left:0,right:0,respTotal:0,volOk:0,allGood:0},live:{depth:0,vol:0}};}
+let cardCount=Math.min(8,Math.max(1,parseInt(store.get('annie.cardCount',8),10)||8)); // 這次要顯示幾張卡片
+let order=store.get('annie.order',null); // 卡片的擺放順序（存安妮編號 1~8）
+if(!Array.isArray(order)||order.length!==8||[...order].sort((a,b)=>a-b).join()!=='1,2,3,4,5,6,7,8')order=[1,2,3,4,5,6,7,8];
+let rowPattern=store.get('annie.rowPattern','auto'); // 'auto' 或 '3,4' 這種每排張數
+let arranging=false,movePick=null;
 const labels=store.get('annie.labels',{}); // 卡片 → 安妮編號（例如 1704），存在這台裝置
 for(let i=0;i<N_STATIONS;i++)session.stations.push({no:i+1,seat:'',led:true,status:'idle',port:null,writer:null,reader:null,sim:null,label:labels[i+1]||'',rec:newRec()});
 
@@ -514,7 +529,7 @@ function startExam(){
   session.stations.forEach(st=>{st.rec=newRec();});
   session.running=true;session.t0=performance.now();session.startedAt=new Date().toISOString();
   session.stations.forEach(st=>{if(st.writer)handshake(st);});
-  if(session.demo){stopSims();session.stations.forEach((st,i)=>{if(i<5)startSim(st,i+1);});}
+  if(session.demo){stopSims();session.stations.forEach((st,i)=>{if(i<Math.min(5,cardCount))startSim(st,i+1);});}
   timerInt=setInterval(()=>{session.elapsed=(performance.now()-session.t0)/1000;$('timer').textContent=fmtClock(session.elapsed);
     if(session.demo&&session.elapsed>gl().timeLimit*60)stopExam();},250);
   render();
@@ -584,11 +599,49 @@ function stationShell(st){
     if(st.status==='on'&&!session.demo)disconnect(st);else if(st.status==='lost')connect(st,true);else connect(st);});
   return el;
 }
+const cardEls=[];
+function rowsFor(n){
+  const pat=String(rowPattern||'auto');
+  if(pat!=='auto'){const parts=pat.split(/[^0-9]+/).filter(Boolean).map(Number).filter(x=>x>0);
+    if(parts.length&&parts.reduce((a,b)=>a+b,0)===n)return parts;}
+  if(n<=4)return [n];
+  return [Math.ceil(n/2),Math.floor(n/2)];
+}
+function patternOptions(n){
+  const opts=[['auto','自動（'+rowsFor.call(null,n).join('＋')+'）']];
+  if(n<=5)opts.push([String(n),'一排 '+n+' 張']);
+  for(let a=1;a<n;a++){const b=n-a;if(a<=5&&b<=5)opts.push([a+','+b,'上排 '+a+'、下排 '+b]);}
+  opts.push(['custom','自訂（例如 2,3,2）']);
+  return opts;
+}
+function fillPattern(){
+  const sel=$('rowPattern');const n=cardCount;const opts=patternOptions(n);
+  const cur=String(rowPattern||'auto');const known=opts.some(o=>o[0]===cur);
+  sel.innerHTML=opts.map(o=>`<option value="${o[0]}">${o[1]}</option>`).join('');
+  const custom=!known&&cur!=='auto';
+  sel.value=custom?'custom':(known?cur:'auto');
+  $('rowCustom').hidden=sel.value!=='custom';if(custom)$('rowCustom').value=cur;
+}
+function layoutStations(){
+  const box=$('stations');
+  const vis=order.filter(no=>no<=cardCount);
+  const rows=rowsFor(vis.length);
+  box.style.setProperty('--cols',String(Math.max(...rows)));
+  box.textContent='';let k=0;
+  rows.forEach(c=>{const row=document.createElement('div');row.className='st-row';
+    vis.slice(k,k+c).forEach(no=>{const el=cardEls[no-1];el.hidden=false;el.classList.toggle('move-pick',movePick===no);row.appendChild(el);});k+=c;box.appendChild(row);});
+  cardEls.forEach((el,i)=>{if(i+1>cardCount)el.hidden=true;});
+  box.classList.toggle('arranging',arranging);
+}
 function render(){
   const box=$('stations');
-  if(box.children.length!==N_STATIONS){box.textContent='';session.stations.forEach(st=>box.appendChild(stationShell(st)));}
+  if(!cardEls.length)session.stations.forEach(st=>cardEls.push(stationShell(st)));
+  layoutStations();
   $('btnStart').disabled=session.running;$('btnStop').disabled=!session.running;
   $('glSel').disabled=session.running;$('handoffOn').disabled=session.running;
+  $('cardCount').value=String(cardCount);$('cardCount').disabled=session.running;
+  fillPattern();$('rowPattern').disabled=session.running;$('btnArrange').disabled=session.running;
+  if(session.running&&arranging)setArranging(false);
   renderLive();
   if(currentView==='results')renderResults();
 }
@@ -974,12 +1027,34 @@ document.querySelectorAll('.nav button').forEach(b=>b.onclick=()=>setView(b.data
 $('cls').addEventListener('input',e=>{session.cls=e.target.value.trim();autosave();afterExamEdit();if(currentView==='results')renderResults();});
 $('glSel').addEventListener('change',e=>{session.glId=e.target.value;render();});
 $('handoffOn').addEventListener('change',e=>{session.handoff=e.target.checked;render();});
+$('cardCount').addEventListener('change',e=>{
+  const v=parseInt(e.target.value,10)||8;
+  const busy=session.stations.filter((st,i)=>i>=v&&st.port);
+  if(busy.length){e.target.value=String(cardCount);showSerialMsg('安妮 '+busy.map(st=>st.no).join('、')+' 還連著，請先在卡片上按「中斷」，再減少卡片數。');return;}
+  showSerialMsg('');cardCount=v;store.set('annie.cardCount',v);render();});
+$('rowPattern').addEventListener('change',e=>{
+  if(e.target.value==='custom'){$('rowCustom').hidden=false;$('rowCustom').focus();return;}
+  rowPattern=e.target.value;store.set('annie.rowPattern',rowPattern);render();});
+$('rowCustom').addEventListener('change',e=>{
+  const parts=e.target.value.split(/[^0-9]+/).filter(Boolean).map(Number).filter(x=>x>0);const sum=parts.reduce((a,b)=>a+b,0);
+  if(!parts.length||sum!==cardCount){showSerialMsg('自訂排法的張數加起來要等於 '+cardCount+'（現在是 '+sum+'）');return;}
+  showSerialMsg('');rowPattern=parts.join(',');store.set('annie.rowPattern',rowPattern);render();});
+function setArranging(on){arranging=on;movePick=null;$('arrangeBanner').hidden=!on;$('btnArrange').textContent=on?'完成調整':'調整卡片位置';layoutStations();}
+$('btnArrange').onclick=()=>setArranging(!arranging);
+$('btnArrangeDone').onclick=()=>setArranging(false);
+$('stations').addEventListener('click',e=>{
+  if(!arranging)return;const el=e.target.closest('.st');if(!el)return;e.preventDefault();e.stopPropagation();
+  const no=Number(el.id.replace('st',''));
+  if(movePick===null){movePick=no;}
+  else if(movePick===no){movePick=null;}
+  else{const a=order.indexOf(movePick),b=order.indexOf(no);[order[a],order[b]]=[order[b],order[a]];store.set('annie.order',order);movePick=null;}
+  layoutStations();},true);
 $('ledAllOn').onclick=()=>{if(session.running)return;session.stations.forEach(st=>st.led=true);document.querySelectorAll('[data-k=led]').forEach(x=>x.checked=true);renderLive();};
 $('ledAllOff').onclick=()=>{if(session.running)return;session.stations.forEach(st=>st.led=false);document.querySelectorAll('[data-k=led]').forEach(x=>x.checked=false);renderLive();};
 $('btnStart').onclick=startExam;$('btnStop').onclick=stopExam;
 $('demo').addEventListener('change',e=>{
   if(session.running)stopExam();session.demo=e.target.checked;stopSims();
-  if(session.demo){const seats=['3','8','12','17','21','','',''];session.stations.forEach((st,i)=>{st.seat=seats[i]||'';st.rec=newRec();st.status=i<5?'on':'idle';st.led=i!==2;});if(!session.cls){session.cls='305';$('cls').value='305';}}
+  if(session.demo){const seats=['3','8','12','17','21','','',''];session.stations.forEach((st,i)=>{st.seat=seats[i]||'';st.rec=newRec();st.status=i<Math.min(5,cardCount)?'on':'idle';st.led=i!==2;});if(!session.cls){session.cls='305';$('cls').value='305';}}
   else session.stations.forEach(st=>{st.status=st.port?'on':'idle';st.rec=newRec();});
   document.querySelectorAll('[data-k=led]').forEach((x,i)=>x.checked=session.stations[i].led);
   setView('monitor');render();});
