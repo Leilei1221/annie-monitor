@@ -338,19 +338,41 @@ for(let i=0;i<N_STATIONS;i++)session.stations.push({no:i+1,seat:'',led:true,stat
 
 /* ================= 解析安妮資料 ================= */
 const u=(lo,hi)=>hi*100+lo;
+// 兩種韌體：舊款每筆 36 位元組、新款每筆 39 位元組（前 30 個位置的意思相同），最後一個都是 55
 function decode(b){return {depth:100-b[0],comp:u(b[4],b[5]),rateOk:u(b[8],b[9]),depthOk:u(b[12],b[13]),recoil:u(b[14],b[15]),
-  up:b[16],down:b[17],right:b[18],left:b[19],vol:b[20]*10,resp:u(b[24],b[25]),volOk:u(b[28],b[29])};}
+  up:b[16],down:b[17],right:b[18],left:b[19],vol:b[20]*10,resp:u(b[24],b[25]),volOk:u(b[28],b[29]),echo:b.length===39?b[37]:null};}
+const FRAME_LENS=[39,36];
 const COUNTERS=['comp','rateOk','depthOk','recoil','up','down','left','right','resp','volOk'];
 function makeParser(st){
   let buf=new Uint8Array(0);
   return chunk=>{st.rxAt=performance.now();st.rxBytes=(st.rxBytes||0)+chunk.length;st.rxLast=Array.from(chunk.slice(0,40)).map(x=>x.toString(16).padStart(2,'0')).join(' ');
     const nb=new Uint8Array(buf.length+chunk.length);nb.set(buf);nb.set(chunk,buf.length);buf=nb;
-    let i=0;while(buf.length-i>=36){if(buf[i+35]===55){st.rxFrames=(st.rxFrames||0)+1;onFrame(st,decode(buf.subarray(i,i+36)));i+=36;}else i++;}
+    let i=0;
+    while(buf.length-i>=36){
+      let L=0;
+      if(st.fmt){ // 已認出格式：只用這個長度
+        if(buf.length-i<st.fmt)break;
+        if(buf[i+st.fmt-1]===55)L=st.fmt;
+      }else{ // 還沒認出：連續三筆都在同一個位置出現 55 才算數
+        let wait=false;
+        for(const n of FRAME_LENS){
+          const seen=[1,2,3].filter(k=>buf.length-i>=k*n);
+          if(!seen.every(k=>buf[i+k*n-1]===55))continue;
+          if(seen.length<3){wait=true;continue;}
+          L=n;break;}
+        if(!L&&wait)break;
+      }
+      if(L){if(!st.fmt){st.fmt=L;onFormat(st);}st.miss=0;st.rxFrames=(st.rxFrames||0)+1;onFrame(st,decode(buf.subarray(i,i+L)));i+=L;}
+      else{i++;if(st.fmt&&++st.miss>400){st.fmt=0;st.miss=0;}} // 一直對不上就重新辨識
+    }
     buf=buf.slice(i);};
 }
 function onFrame(st,f){
   const r=st.rec;const t=session.running?(performance.now()-session.t0)/1000:0;
   r.live.depth=Math.max(0,f.depth);r.live.vol=f.vol;r.lastFrameT=performance.now();
+  // 新款安妮會回報它目前收到的指令；連續 20 筆跟我們送的不一樣，就再送一次（原廠 App 也這樣做）
+  if(f.echo!==null&&st.writer&&!st.resending){const want=session.running?1:0;
+    if(f.echo!==want&&st.sentCmd===want){if((st.echoMiss=(st.echoMiss||0)+1)>=20){st.echoMiss=0;st.resending=true;send(st,want).finally(()=>{st.resending=false;});}}else st.echoMiss=0;}
   if(!session.running){scheduleRender();return;}
   // 計數器扣掉考試開始時的基準；重連後計數器歸零也能接續
   const d={};
@@ -431,7 +453,7 @@ async function connect(st,reuse){
     await queuedOpen(port,(i,e)=>{st.queued=false;showSerialMsg('第 '+st.no+' 台第 '+i+' 次打開失敗，重試中（最多 6 次）…');});
     st.queued=false;
     showSerialMsg('');
-    st.port=port;st.writer=port.writable.getWriter();st.status='on';st.rxBytes=0;st.rxFrames=0;st.rxAt=0;st.openedAt=performance.now();
+    st.port=port;st.writer=port.writable.getWriter();st.status='on';st.rxBytes=0;st.rxFrames=0;st.rxAt=0;st.openedAt=performance.now();st.fmt=0;st.miss=0;st.echoMiss=0;st.handFmt=0;
     try{st.portInfo=port.getInfo?port.getInfo():{};}catch(e){st.portInfo={};}
     st.rec.raw=session.running?null:st.rec.raw;
     readLoop(st,port);render();
@@ -467,13 +489,25 @@ async function disconnect(st){
   st.port=null;st.writer=null;st.reader=null;st.status='idle';render();
 }
 function packet(st,init){const g=gl();
-  return new Uint8Array([init,st.led?2:3,0,g.depthMin,g.depthMax,g.rateMin,g.rateMax,Math.round(g.volMin/10),Math.round(g.volMax/10),Math.round(g.rtimeMin*10),Math.round(g.rtimeMax*10),0xFF]);}
-async function send(st,init){if(!st.writer)return;try{await st.writer.write(packet(st,init));}catch(e){}}
+  const head=[init,st.led?2:3,0,g.depthMin,g.depthMax,g.rateMin,g.rateMax,Math.round(g.volMin/10),Math.round(g.volMax/10),Math.round(g.rtimeMin*10),Math.round(g.rtimeMax*10)];
+  if(st.fmt!==39)return new Uint8Array([...head,0xFF]); // 舊款：12 位元組
+  // 新款：15 位元組，多了練習模式（0 完整 CPR、1 只壓胸、2 只吹氣）和兩個評分選項（用原廠預設值）
+  const mode=g.ratioComp>=100?1:(g.ratioComp<=0?2:0);
+  return new Uint8Array([...head,mode,15,3,0xFF]);}
+async function send(st,init){if(!st.writer)return;st.sentCmd=init;const p=packet(st,init);
+  try{await st.writer.write(p);if(st.fmt===39){await sleep(20);await st.writer.write(p);}}catch(e){}} // 新款原廠 App 每個指令送兩次
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-async function handshake(st){for(const v of [1,0,1,0,1,1,1,1]){await send(st,v);await sleep(100);}}
+async function handshake(st){
+  // 還沒認出是哪一款時，先等最多 2 秒的資料
+  for(let k=0;k<20&&!st.fmt&&st.writer;k++)await sleep(100);
+  st.handFmt=st.fmt||36;
+  if(st.fmt===39){await send(st,0);await sleep(500);await send(st,1);return;} // 新款：先停、0.5 秒後開始
+  for(const v of [1,0,1,0,1,1,1,1]){await send(st,v);await sleep(100);}}
+// 考試中才認出格式（例如剛重新連上）：用對的格式再送一次開始指令
+function onFormat(st){if(session.running&&st.writer&&st.handFmt&&st.handFmt!==st.fmt)handshake(st);}
 function showSerialMsg(t){const b=$('serialBanner');b.textContent=t;b.hidden=!t;}
 
-/* ================= 示範模式：模擬安妮送出的 36 位元組資料 ================= */
+/* ================= 示範模式：模擬安妮送出的資料（舊款 36、新款 39 位元組） ================= */
 function startSim(st,seed){
   const g=gl();let rnd=seed*7919+13;const rand=()=>((rnd=(rnd*9301+49297)%233280)/233280);
   const c={comp:0,rateOk:0,depthOk:0,recoil:0,up:0,down:0,left:0,right:0,resp:0,volOk:0};
@@ -481,9 +515,11 @@ function startSim(st,seed){
   let phase=breathOnly?'breath':'comp',tPhase=0,t=0,nextComp=0,inCycle=0,cycles=0,aedDone=false,errLeft=0,errDir=null,done=false;
   let bpm=103+rand()*16,curTarget=0,depth=0,vol=0,bIdx=-1,bPeak=0,bCounted=false;
   const pick=()=>{curTarget=(shallow?43:51)+rand()*(shallow?10:9);};pick();
-  const frame=()=>{const b=new Uint8Array(36);const put=(i,v)=>{b[i]=v%100;b[i+1]=Math.floor(v/100);};
+  // 網址加 ?fw=39 全部模擬新款、?fw=mix 新舊混著（測試用）
+  const fw=new URLSearchParams(location.search).get('fw');const L=fw==='39'||(fw==='mix'&&seed%2===0)?39:36;
+  const frame=()=>{const b=new Uint8Array(L);const put=(i,v)=>{b[i]=v%100;b[i+1]=Math.floor(v/100);};
     b[0]=100-Math.round(depth);put(4,c.comp);put(8,c.rateOk);put(12,c.depthOk);put(14,c.recoil);
-    b[16]=c.up;b[17]=c.down;b[18]=c.right;b[19]=c.left;b[20]=Math.round(vol/10);put(24,c.resp);put(28,c.volOk);b[35]=55;return b;};
+    b[16]=c.up;b[17]=c.down;b[18]=c.right;b[19]=c.left;b[20]=Math.round(vol/10);put(24,c.resp);put(28,c.volOk);if(L===39)b[37]=session.running?1:0;b[L-1]=55;return b;};
   const parse=makeParser(st);
   const tick=()=>{
     if(!session.running)return;
@@ -694,7 +730,7 @@ function renderLive(){
       if(!on&&!b)flags.push('<span class="pill warn">序列埠已打開，但安妮沒有回應（沒開機或選錯）</span>');
       else if(!on)flags.push('<span class="pill neg">安妮停止傳資料超過 3 秒</span>');
       else if(!f)flags.push(`<span class="pill warn" title="${esc(st.rxLast||'')}">收到 ${b} 位元組，格式對不上</span>`);
-      else flags.push(`<span class="pill neu">已收到 ${f} 筆資料</span>`);}
+      else flags.push(`<span class="pill neu">已收到 ${f} 筆資料${st.fmt===39?'・新款':''}</span>`);}
     // 考試前壓哪具安妮，那張卡片就閃一下，方便對應
     if(on&&!session.running&&!session.demo&&r.live.depth>8)st.foundAt=performance.now();
     const found=st.foundAt&&performance.now()-st.foundAt<2500;
@@ -1071,7 +1107,7 @@ if(saved&&saved.stations&&saved.stations.some(x=>x.rec&&x.rec.comps&&x.rec.comps
 }
 setTimeout(()=>syncPending(),3000);
 window.addEventListener('online',()=>syncPending());
-window.__annie={session,score,analyse,guidelines,startExam,stopExam,setView,DEFAULT_GL,HDB,makeRecord,classAttempts,rowFor,buildXlsx,syncPending,cloud};
+window.__annie={session,score,analyse,makeParser,packet,handshake,onFrame,newRec,decode,guidelines,startExam,stopExam,setView,DEFAULT_GL,HDB,makeRecord,classAttempts,rowFor,buildXlsx,syncPending,cloud};
 })();
 </script>
 

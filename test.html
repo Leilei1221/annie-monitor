@@ -214,12 +214,12 @@ async function openWithRetry(port,onTry){let last;for(let i=1;i<=4;i++){try{awai
     try{if(state.reader){await state.reader.cancel();}}catch(e){}
     try{if(state.writer){state.writer.releaseLock();}}catch(e){}
     try{if(p)await p.close();}catch(e){}
-    state.reader=null;state.writer=null;state.started=false;
+    state.reader=null;state.writer=null;state.started=false;state.fmt=0;
     $('conn-status').textContent='已中斷（'+why+'）';$('btn-disconnect').disabled=true;$('btn-start').disabled=true;$('btn-stop').disabled=true;$('btn-connect').disabled=!('serial' in navigator);
     log('連線中斷：'+why);pushPresence(true);
   }
 
-  // ---------- 資料解析：36 bytes，最後一個是 55 ----------
+  // ---------- 資料解析：舊款 36 bytes、新款 39 bytes，最後一個都是 55 ----------
   let buf=new Uint8Array(0);
   function onBytes(chunk){
     state.rxBytes=(state.rxBytes||0)+chunk.length;if(state.rxBytes===chunk.length)log('收到第一批原始位元組：'+Array.from(chunk.slice(0,48)).map(x=>x.toString(16).padStart(2,'0')).join(' '));
@@ -227,7 +227,13 @@ async function openWithRetry(port,onTry){let last;for(let i=1;i<=4;i++){try{awai
     const nb=new Uint8Array(buf.length+chunk.length);nb.set(buf);nb.set(chunk,buf.length);buf=nb;
     let i=0;
     while(buf.length-i>=36){
-      if(buf[i+35]===55){handleFrame(buf.slice(i,i+36));i+=36;}
+      let L=0;
+      if(state.fmt){if(buf.length-i<state.fmt)break;if(buf[i+state.fmt-1]===55)L=state.fmt;}
+      else{let wait=false;for(const n of [39,36]){const seen=[1,2,3].filter(k=>buf.length-i>=k*n);
+        if(!seen.every(k=>buf[i+k*n-1]===55))continue;if(seen.length<3){wait=true;continue;}L=n;break;}
+        if(!L&&wait)break;
+        if(L){state.fmt=L;log('認出資料格式：每筆 '+L+' 位元組（'+(L===39?'新款':'舊款')+'安妮）');}}
+      if(L){handleFrame(buf.slice(i,i+L));i+=L;}
       else{i++;state.dropped++;}
     }
     buf=buf.slice(i);
@@ -267,7 +273,8 @@ async function openWithRetry(port,onTry){let last;for(let i=1;i<=4;i++){try{awai
   function packet(init){
     const led=$('led').checked?2:3;
     // 開始旗標, 顯示模式, 單位(0=mm), 深度下限, 上限(mm), 速率下限, 上限, 吹氣量下限/10, 上限/10, 吹氣時間下限/100ms, 上限, 結尾0xFF
-    return new Uint8Array([init,led,0,50,60,100,120,40,60,5,15,0xFF]);
+    // 新款（每筆 39 位元組）多 3 個：練習模式 0=完整CPR、評分選項 15、3
+    return state.fmt===39?new Uint8Array([init,led,0,50,60,100,120,40,60,5,15,0,15,3,0xFF]):new Uint8Array([init,led,0,50,60,100,120,40,60,5,15,0xFF]);
   }
   async function send(init){if(!state.writer){log('送出失敗：沒有可寫入的連線');return;}try{await state.writer.write(packet(init));log('已送出指令 '+init+'：'+Array.from(packet(init)).join(','));}catch(e){log('送出失敗：'+e.name+'｜'+e.message);}}
   const sleep=ms=>new Promise(r=>setTimeout(r,ms));
