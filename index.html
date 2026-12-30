@@ -101,8 +101,8 @@ tr.pick{cursor:pointer} tr.pick:hover td{background:var(--raised)} tr.sel td{bac
 .ring svg{width:100%;height:auto;display:block;max-width:168px;margin:0 auto;overflow:visible}
 .ring-track{fill:none;stroke:#e7e4da;stroke-width:12}
 .ring-band{fill:none;stroke:#bfe6c9;stroke-width:16}
-.ring-arc{fill:none;stroke:var(--c);stroke-width:12;stroke-linecap:round;transition:stroke .2s}
-.heart path{fill:var(--c);stroke:var(--d-ink);stroke-width:3;stroke-linejoin:round;transition:fill .2s}
+.ring-arc{fill:none;stroke:var(--c);stroke-width:12;stroke-linecap:round}
+.heart path{fill:var(--c);stroke:var(--d-ink);stroke-width:3;stroke-linejoin:round}
 .heart{transform-origin:60px 62px}
 .heart.beat{animation:beat .28s ease-out}
 @keyframes beat{0%{transform:scale(1)}35%{transform:scale(1.12)}100%{transform:scale(1)}}
@@ -633,7 +633,14 @@ function restore(s){session.cls=s.cls||'';session.glId=s.glId;session.handoff=!!
 
 /* ================= 畫面：即時監控 ================= */
 let renderPending=false;
-function scheduleRender(){if(renderPending)return;renderPending=true;requestAnimationFrame(()=>{renderPending=false;renderLive();});}
+// 畫面每秒最多更新 4 次：安妮每秒送 20 筆，全部畫出來會讓卡片一直閃
+let lastLive=0;
+function scheduleRender(){if(renderPending)return;renderPending=true;const wait=Math.max(0,250-(performance.now()-lastLive));
+  setTimeout(()=>requestAnimationFrame(()=>{renderPending=false;lastLive=performance.now();renderLive();}),wait);}
+// 內容沒變就不重畫
+function setText(el,t){if(el.textContent!==t)el.textContent=t;}
+function setHTML(el,h){if(el._h!==h){el._h=h;el.innerHTML=h;}}
+function setAttr(el,k,v){if(el.getAttribute(k)!==v)el.setAttribute(k,v);}
 function stationShell(st){
   const el=document.createElement('article');el.className='st';el.id='st'+st.no;el.setAttribute('aria-label','安妮 '+st.no);
   const C=2*Math.PI*50;
@@ -731,37 +738,40 @@ function renderLive(){
     const opened=st.status==='on';
     const on=opened&&(session.demo||(st.rxAt&&performance.now()-st.rxAt<3000));
     if(on)nOn++;if(st.status==='lost')nLost++;if(opened&&!on)nWait++;
-    q('dot').className='dot'+(on?' on':opened?' wait':st.status==='lost'?' lost':'');
-    const conn=q('conn');conn.textContent=session.demo?(on?'示範中':'示範'):(opened?'中斷':st.status==='lost'?'重新連線':st.status==='connecting'?(st.queued?'排隊中…':'連線中…'):'連線');
-    conn.disabled=session.demo||st.status==='connecting'||(!serialOK);
-    q('led').disabled=session.running;
-    const dep=on?r.live.depth:0;
-    q('depth').textContent=on?Math.round(dep)+' mm':'— mm';
-    q('arc').setAttribute('stroke-dasharray',`${(Math.min(dep,MAXD)/MAXD*C).toFixed(1)} ${C}`);
+    const dc='dot'+(on?' on':opened?' wait':st.status==='lost'?' lost':'');if(q('dot').className!==dc)q('dot').className=dc;
+    const conn=q('conn');setText(conn,session.demo?(on?'示範中':'示範'):(opened?'中斷':st.status==='lost'?'重新連線':st.status==='connecting'?(st.queued?'排隊中…':'連線中…'):'連線'));
+    const cd=session.demo||st.status==='connecting'||(!serialOK);if(conn.disabled!==cd)conn.disabled=cd;
+    if(q('led').disabled!==session.running)q('led').disabled=session.running;
+    // 考試中圓環停在「上一下壓多深」，不跟著每一瞬間上下跑；考試前才顯示即時深度（方便測試、找安妮）
+    const lastC=r.comps[r.comps.length-1];
+    const dep=!on?0:(session.running?(lastC?lastC.depth:0):r.live.depth);
+    setText(q('depth'),on?Math.round(dep)+' mm':'— mm');
+    setAttr(q('arc'),'stroke-dasharray',`${(Math.min(dep,MAXD)/MAXD*C).toFixed(1)} ${C}`);
     // 標準範圍 5–6 公分畫在圓環上
-    const b0=g.depthMin/MAXD*C,b1=(g.depthMax-g.depthMin)/MAXD*C;q('band').setAttribute('stroke-dasharray',`0 ${b0.toFixed(1)} ${b1.toFixed(1)} ${C}`);
+    const b0=g.depthMin/MAXD*C,b1=(g.depthMax-g.depthMin)/MAXD*C;setAttr(q('band'),'stroke-dasharray',`0 ${b0.toFixed(1)} ${b1.toFixed(1)} ${C}`);
     const lr=liveRate(r);const last=r.comps[r.comps.length-1];const sinceLast=last?(session.elapsed-last.t):0;
     const pausing=session.running&&last&&sinceLast>=PAUSE_MIN;
-    q('rate').textContent=(lr&&!pausing?Math.round(lr):'—')+' bpm';
-    q('comp').textContent=r.agg.compTotal+(g.compTarget?`/${g.compTarget}`:'');
-    q('resp').textContent=r.agg.respTotal+(g.respTarget?`/${g.respTarget}`:'');
+    setText(q('rate'),(lr&&!pausing?Math.round(lr):'—')+' bpm');
+    setText(q('comp'),r.agg.compTotal+(g.compTarget?`/${g.compTarget}`:''));
+    setText(q('resp'),r.agg.respTotal+(g.respTarget?`/${g.respTarget}`:''));
     const a=(r.comps.length||r.breaths.length)?analyse(st):null;
-    q('score').textContent=a?a.score.total.toFixed(1):'—';
+    setText(q('score'),a?a.score.total.toFixed(1):'—');
     // 狀態顏色：綠＝正確、黃＝深度或速率不對、紅＝位置錯或中斷過久、藍＝中斷中、灰＝未開始
     let state='idle';
     if(on&&session.running&&last){
       if(pausing)state=sinceLast>g.pauseRed?'bad':'pause';
-      else if(last.dir)state='bad';
-      else if(!last.depthOk||(lr&&(lr<g.rateMin||lr>g.rateMax)))state='warn';
-      else state='good';
+      else{ // 看最近 5 下，多數不對才換顏色，不會一下綠一下黃
+        const rec=r.comps.slice(-5),half=rec.length/2;
+        if(rec.filter(c=>c.dir).length>half)state='bad';
+        else if(rec.filter(c=>!c.depthOk).length>half||(lr&&(lr<g.rateMin||lr>g.rateMax)))state='warn';
+        else state='good';}
     }else if(on)state='ready';
-    el.dataset.state=state;
-    // 每壓一下愛心跳一下
-    const n=r.comps.length;if(n!==st._lastN){st._lastN=n;const h=q('heart');h.classList.remove('beat');void h.getBoundingClientRect();if(n)h.classList.add('beat');}
+    if(el.dataset.state!==state)el.dataset.state=state;
+    const n=r.comps.length;
     // 手位置十字燈
     q('cross').querySelectorAll('i').forEach(i=>{const d=i.dataset.d;
-      i.className=!session.running||!last||pausing?'':(d==='center'?(last.dir?'':'lit-ok'):(last.dir===d?'lit-bad':''));});
-    q('pause').textContent=pausing?fmtClock(sinceLast):'';
+      const c=!session.running||!last||pausing?'':(d==='center'?(last.dir?'':'lit-ok'):(last.dir===d?'lit-bad':''));if(i.className!==c)i.className=c;});
+    setText(q('pause'),pausing?fmtClock(sinceLast):'');
     if(pausing&&(!worst||sinceLast>worst.s))worst={s:sinceLast,no:st.no,seat:st.seat};
     const flags=[];
     if(st.status==='lost')flags.push('<span class="pill neg">已斷線，紀錄已保留</span>');
@@ -773,14 +783,15 @@ function renderLive(){
       if(!on&&!b)flags.push('<span class="pill warn">序列埠已打開，但安妮沒有回應（沒開機或選錯）</span>');
       else if(!on)flags.push('<span class="pill neg">安妮停止傳資料超過 3 秒</span>');
       else if(!f)flags.push(`<span class="pill warn" title="${esc(st.rxLast||'')}">收到 ${b} 位元組，格式對不上</span>`);
-      else flags.push(`<span class="pill neu">已收到 ${f} 筆資料${st.fmt===39?'・新款':''}</span>`);}
+      else flags.push(`<span class="pill neu">安妮有回應${st.fmt===39?'・新款':''}</span>`);}
     // 考試前壓哪具安妮，那張卡片就閃一下，方便對應
     if(on&&!session.running&&!session.demo&&r.live.depth>8)st.foundAt=performance.now();
     const found=st.foundAt&&performance.now()-st.foundAt<2500;
-    el.classList.toggle('found',!!found);
+    if(el.classList.contains('found')!==!!found)el.classList.toggle('found',!!found);
     if(found)flags.unshift('<span class="pill found">我在這裡！</span>');
-    q('flags').innerHTML=flags.join('');
-    q('hand').hidden=!(session.handoff&&session.running);q('undo').hidden=!(session.handoff&&session.running&&r.handoffs.length);
+    setHTML(q('flags'),flags.join(''));
+    const hh=!(session.handoff&&session.running),uh=!(session.handoff&&session.running&&r.handoffs.length);
+    if(q('hand').hidden!==hh)q('hand').hidden=hh;if(q('undo').hidden!==uh)q('undo').hidden=uh;
     const si=q('seat');if(document.activeElement!==si&&si.value!==st.seat)si.value=st.seat;
   });
   // 標題下的一句重點
@@ -789,7 +800,7 @@ function renderLive(){
   else if(!nOn&&!nWait&&!session.running)f=serialOK?'尚未連線安妮。在卡片上按「連線」，從清單選安妮。':'這個瀏覽器不能連藍牙安妮（iPad、iPhone 都不行），請改用 Android 或電腦的 Chrome。';
   else if(session.running){f=`<b>${nOn} 台</b>連線中`+(nLost?`，<b>${nLost} 台斷線</b>（其他台不受影響）`:'')+(worst?`｜安妮 ${worst.no}${worst.seat?'（'+esc(worst.seat)+' 號）':''} 已中斷 <b>${Math.floor(worst.s)} 秒</b>`:'');}
   else f=`<b>${nOn} 台</b>有收到安妮資料`+(nWait?`，<b>${nWait} 台</b>只打開了序列埠、安妮沒有回應`:'')+'。座號隨時都能改。';
-  $('finding').innerHTML=f;$('bbFind').innerHTML=f;
+  setHTML($('finding'),f);setHTML($('bbFind'),f);
 }
 
 /* ================= 畫面：成績 ================= */
