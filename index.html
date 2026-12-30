@@ -456,10 +456,15 @@ function allGoodCount(r,g){
   return r.comps.filter(c=>(!g.all.depth||c.depthOk)&&(!g.all.rate||c.rateOk)&&(!g.all.recoil||c.recoil)&&(!g.all.position||!c.dir)).length;
 }
 
-/* ================= 眼鏡即時連線（急救王國眼鏡版） =================
+/* ================= 選用：眼鏡即時連線 =================
  * 只送三個數字：n 累計按壓次數、r 目前速率、s 這次開頁的編號。不送班級、座號、姓名，轉送服務也不留資料。
- * LINK.url 空白＝還沒開啟，畫面上不會出現這一區。 */
-const LINK={url:'https://fcstpyiggvhduaztwlrf.supabase.co',key:'sb_publishable_6Xo2ujpvxUS3fblNYpw7iA_2No_Ja34'};
+ * 預設關閉、畫面上不會出現。轉送服務的網址和金鑰不寫在程式裡，只存在開啟過的那台裝置：
+ *   開一次 ?link=<轉送服務網址>&key=<金鑰> 就會記住；開 ?link=off 取消。 */
+const LINK=(()=>{const q=new URLSearchParams(location.search),v=q.get('link');
+  if(v==='off'){store.set('annie.link',null);}
+  else if(v&&/^https:\/\//.test(v)&&q.get('key'))store.set('annie.link',{url:v,key:q.get('key')});
+  if(v){q.delete('link');q.delete('key');history.replaceState(null,'',location.pathname+(q.toString()?'?'+q:'')+location.hash);} // 網址列不留金鑰
+  const saved=store.get('annie.link',null);return saved&&saved.url?{url:saved.url,key:saved.key}:{url:'',key:''};})();
 {const q=new URLSearchParams(location.search).get('relay');if(q&&['localhost','127.0.0.1'].includes(location.hostname)){LINK.url=q;LINK.key='local';}}  // 本機測試用
 const link={on:false,ws:null,ref:0,hb:null,again:null,tries:0,last:null,sid:Math.random().toString(36).slice(2,8),
   base:String(10000+crypto.getRandomValues(new Uint32Array(1))[0]%90000)};
