@@ -128,6 +128,23 @@ tr.pick{cursor:pointer} tr.pick:hover td{background:var(--raised)} tr.sel td{bac
 .dot.on{background:var(--d-good)} .dot.lost{background:var(--d-bad)} .dot.wait{background:var(--d-warn)}
 .app.dash .timer{font-size:46px;font-weight:700}
 @media (prefers-reduced-motion:reduce){.heart.beat{animation:none}.board{transform:none}}
+/* ---------- 全螢幕考試：收起左邊選單，所有卡片等比例縮放塞滿螢幕 ---------- */
+.bigbar{display:none}
+.app.big{grid-template-columns:minmax(0,1fr);height:100vh;overflow:hidden}
+.app.big .side,.app.big .title-row{display:none}
+.app.big .canvas{padding:0 12px 10px;gap:8px;height:100vh;overflow:hidden}
+.app.big .bigbar{display:flex;align-items:center;gap:18px;padding:8px 6px;border-bottom:2.5px dashed var(--rule);flex-wrap:nowrap;min-height:58px}
+.bigbar .bb-cls{font-size:24px;font-weight:700;white-space:nowrap}
+.bigbar .bb-gl{font-size:17px;color:var(--muted);white-space:nowrap}
+.bigbar .bb-time{font-size:40px;font-weight:700;line-height:1}
+.bigbar .bb-find{flex:1;min-width:0;font-size:17px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bigbar button{height:44px;padding:0 16px;font-size:18px;white-space:nowrap}
+.app.big #v-monitor>div{gap:8px!important}
+.app.big .stations{gap:var(--bgap,16px);width:max-content;margin:0 auto;zoom:var(--z,1)}
+.app.big .st-row{flex-wrap:nowrap}
+.app.big .st-row>.st{flex:0 0 360px;width:360px;min-width:0}
+/* 警示列固定兩行高，卡片高度才不會跳動 */
+.app.big .st-flags{height:62px;min-height:62px;overflow:hidden;align-content:flex-start}
 
 /* ---------- results ---------- */
 .tabs{display:flex;gap:6px;flex-wrap:wrap}
@@ -210,6 +227,8 @@ ul.plain li:last-child{border-bottom:none}
       <div class="timer num" id="timer">00:00</div>
       <button class="primary" id="btnStart">開始考試</button>
       <button id="btnStop" disabled>結束考試</button>
+      <button id="btnBig">全螢幕顯示卡片</button>
+      <span class="small muted">按「開始考試」會自動進入全螢幕，結束考試時自動離開</span>
     </div>
     <div class="side-foot">
       <label class="chk small"><input type="checkbox" id="demo"> 示範模式（沒有安妮也能看效果）</label>
@@ -220,6 +239,14 @@ ul.plain li:last-child{border-bottom:none}
   </aside>
 
   <main class="canvas">
+    <div class="bigbar" id="bigBar" aria-label="全螢幕考試">
+      <span class="bb-cls" id="bbCls"></span><span class="bb-gl" id="bbGl"></span>
+      <span class="bb-time num" id="bbTime">00:00</span>
+      <span class="bb-find" id="bbFind"></span>
+      <button class="primary" id="bbStart">開始考試</button>
+      <button id="bbStop">結束考試</button>
+      <button class="ghost" id="bbExit">離開全螢幕</button>
+    </div>
     <!-- monitor -->
     <section id="v-monitor" aria-labelledby="h-monitor">
       <div style="display:flex;flex-direction:column;gap:16px">
@@ -562,17 +589,19 @@ function stopSims(){session.stations.forEach(st=>{if(st.sim){clearInterval(st.si
 let timerInt=null;
 function startExam(){
   if(session.running)return;
+  enterBig();
   session.stations.forEach(st=>{st.rec=newRec();});
   session.running=true;session.t0=performance.now();session.startedAt=new Date().toISOString();
   session.stations.forEach(st=>{if(st.writer)handshake(st);});
   if(session.demo){stopSims();session.stations.forEach((st,i)=>{if(i<Math.min(5,cardCount))startSim(st,i+1);});}
-  timerInt=setInterval(()=>{session.elapsed=(performance.now()-session.t0)/1000;$('timer').textContent=fmtClock(session.elapsed);
+  timerInt=setInterval(()=>{session.elapsed=(performance.now()-session.t0)/1000;$('timer').textContent=fmtClock(session.elapsed);$('bbTime').textContent=fmtClock(session.elapsed);
     if(session.demo&&session.elapsed>gl().timeLimit*60)stopExam();},250);
   render();
 }
 function stopExam(){
   if(!session.running)return;
   session.running=false;clearInterval(timerInt);
+  leaveBig();
   session.stations.forEach(st=>{if(st.writer)send(st,0);});
   stopSims();autosave(true);render();
   saveCurrentToHistory();
@@ -668,11 +697,13 @@ function layoutStations(){
     vis.slice(k,k+c).forEach(no=>{const el=cardEls[no-1];el.hidden=false;el.classList.toggle('move-pick',movePick===no);row.appendChild(el);});k+=c;box.appendChild(row);});
   cardEls.forEach((el,i)=>{if(i+1>cardCount)el.hidden=true;});
   box.classList.toggle('arranging',arranging);
+  if(bigMode)fitBig();
 }
 function render(){
   const box=$('stations');
   if(!cardEls.length)session.stations.forEach(st=>cardEls.push(stationShell(st)));
   layoutStations();
+  if(bigMode)updateBigBar();
   $('btnStart').disabled=session.running;$('btnStop').disabled=!session.running;
   $('glSel').disabled=session.running;$('handoffOn').disabled=session.running;
   $('cardCount').value=String(cardCount);$('cardCount').disabled=session.running;
@@ -746,7 +777,7 @@ function renderLive(){
   else if(!nOn&&!nWait&&!session.running)f=serialOK?'尚未連線安妮。在卡片上按「連線」，從清單選安妮。':'這個瀏覽器不能連藍牙安妮（iPad、iPhone 都不行），請改用 Android 或電腦的 Chrome。';
   else if(session.running){f=`<b>${nOn} 台</b>連線中`+(nLost?`，<b>${nLost} 台斷線</b>（其他台不受影響）`:'')+(worst?`｜安妮 ${worst.no}${worst.seat?'（'+esc(worst.seat)+' 號）':''} 已中斷 <b>${Math.floor(worst.s)} 秒</b>`:'');}
   else f=`<b>${nOn} 台</b>有收到安妮資料`+(nWait?`，<b>${nWait} 台</b>只打開了序列埠、安妮沒有回應`:'')+'。座號隨時都能改。';
-  $('finding').innerHTML=f;
+  $('finding').innerHTML=f;$('bbFind').innerHTML=f;
 }
 
 /* ================= 畫面：成績 ================= */
@@ -1056,6 +1087,44 @@ async function syncPending(force){
 
 /* ================= 介面綁定 ================= */
 let currentView='monitor';
+/* ================= 全螢幕考試 ================= */
+let bigMode=false;
+function enterBig(){
+  if(arranging)setArranging(false);
+  if(currentView!=='monitor')setView('monitor');
+  bigMode=true;document.querySelector('.app').classList.add('big');
+  const el=document.documentElement;
+  // 瀏覽器不讓全螢幕時（例如嵌在別的頁面裡），還是會收起選單、放大卡片
+  try{if(!document.fullscreenElement&&el.requestFullscreen)el.requestFullscreen().catch(()=>{});}catch(e){}
+  updateBigBar();fitBig();
+}
+function leaveBig(){
+  if(!bigMode)return;
+  bigMode=false;const app=document.querySelector('.app');app.classList.remove('big');
+  $('stations').style.removeProperty('--z');
+  try{if(document.fullscreenElement&&document.exitFullscreen)document.exitFullscreen().catch(()=>{});}catch(e){}
+}
+function updateBigBar(){
+  $('bbCls').textContent=(session.cls||'未填班級')+' 班';$('bbGl').textContent=gl().name;
+  $('bbTime').textContent=fmtClock(session.elapsed);
+  $('bbStart').hidden=session.running;$('bbStop').hidden=!session.running;
+}
+// 卡片先用固定寬度排好，再整體縮放到剛好塞進螢幕（內容全部保留）
+function fitBig(){
+  if(!bigMode)return;
+  const box=$('stations');box.style.setProperty('--z','1');
+  const vis=order.filter(no=>no<=cardCount);const rows=rowsFor(vis.length);
+  const cols=Math.max(...rows),gap=16;
+  const h=Math.max(...vis.map(no=>cardEls[no-1].offsetHeight),1);
+  const w=cols*360+(cols-1)*gap, hh=rows.length*h+(rows.length-1)*gap;
+  const top=box.getBoundingClientRect().top;
+  const availW=document.querySelector('.canvas').clientWidth-24, availH=window.innerHeight-top-12;
+  const z=Math.max(0.3,Math.min(availW/w,availH/hh,3));
+  box.style.setProperty('--z',z.toFixed(3));
+}
+window.addEventListener('resize',()=>{if(bigMode)fitBig();});
+// 按 Esc 離開瀏覽器全螢幕時，也一起恢復成平常的畫面
+document.addEventListener('fullscreenchange',()=>{if(!document.fullscreenElement&&bigMode)leaveBig();});
 function setView(v){currentView=v;document.querySelector('.app').classList.toggle('dash',v==='monitor');['monitor','results','history','settings'].forEach(k=>{$('v-'+k).hidden=k!==v;});
   document.querySelectorAll('.nav button').forEach(b=>b.setAttribute('aria-current',b.dataset.view===v?'page':'false'));
   if(v==='results')renderResults();if(v==='settings')renderSettings();if(v==='history')renderHistory();}
@@ -1088,6 +1157,7 @@ $('stations').addEventListener('click',e=>{
 $('ledAllOn').onclick=()=>{if(session.running)return;session.stations.forEach(st=>st.led=true);document.querySelectorAll('[data-k=led]').forEach(x=>x.checked=true);renderLive();};
 $('ledAllOff').onclick=()=>{if(session.running)return;session.stations.forEach(st=>st.led=false);document.querySelectorAll('[data-k=led]').forEach(x=>x.checked=false);renderLive();};
 $('btnStart').onclick=startExam;$('btnStop').onclick=stopExam;
+$('bbStart').onclick=startExam;$('bbStop').onclick=stopExam;$('bbExit').onclick=leaveBig;$('btnBig').onclick=enterBig;
 $('demo').addEventListener('change',e=>{
   if(session.running)stopExam();session.demo=e.target.checked;stopSims();
   if(session.demo){const seats=['3','8','12','17','21','','',''];session.stations.forEach((st,i)=>{st.seat=seats[i]||'';st.rec=newRec();st.status=i<Math.min(5,cardCount)?'on':'idle';st.led=i!==2;});if(!session.cls){session.cls='305';$('cls').value='305';}}
