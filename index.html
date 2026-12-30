@@ -127,6 +127,8 @@ tr.pick{cursor:pointer} tr.pick:hover td{background:var(--raised)} tr.sel td{bac
 .dot{width:12px;height:12px;border-radius:50%;background:var(--d-idle);display:inline-block;border:2px solid var(--d-ink)}
 .dot.on{background:var(--d-good)} .dot.lost{background:var(--d-bad)} .dot.wait{background:var(--d-warn)}
 .app.dash .timer{font-size:46px;font-weight:700}
+.timer.late,.bb-time.late{color:var(--d-bad,#d42a2a)}
+.timeup{display:inline-block;margin:4px 0 6px;font-size:20px;font-weight:700;color:#fff;background:var(--d-bad,#d42a2a);border-radius:var(--radius-control);padding:10px 14px}
 @media (prefers-reduced-motion:reduce){.heart.beat{animation:none}.board{transform:none}}
 /* ---------- 全螢幕考試：收起左邊選單，所有卡片等比例縮放塞滿螢幕 ---------- */
 .bigbar{display:none}
@@ -223,7 +225,7 @@ ul.plain li:last-child{border-bottom:none}
       <div class="row"><button id="ledAllOn">全開</button><button id="ledAllOff">全關</button></div>
     </div>
     <div class="grp">
-      <h3>考試時間</h3>
+      <h3 id="timerLabel">考試時間</h3>
       <div class="timer num" id="timer">00:00</div>
       <button class="primary" id="btnStart">開始考試</button>
       <button id="btnStop" disabled>結束考試</button>
@@ -321,7 +323,7 @@ const DEFAULT_GL=[
 ].map(g=>JSON.parse(JSON.stringify(g)));
 let guidelines=store.get('annie.gl',null)||JSON.parse(JSON.stringify(DEFAULT_GL));
 function gl(){return guidelines.find(g=>g.id===session.glId)||guidelines[0];}
-function saveGl(){store.set('annie.gl',guidelines);}
+function saveGl(){setTimeout(()=>{try{updateClock();}catch(e){}},0);store.set('annie.gl',guidelines);}
 
 /* ================= 計分（純函式） ================= */
 function pct(a,b){return b>0?a/b*100:0;}
@@ -591,11 +593,12 @@ function startExam(){
   if(session.running)return;
   enterBig();
   session.stations.forEach(st=>{st.rec=newRec();});
-  session.running=true;session.t0=performance.now();session.startedAt=new Date().toISOString();
+  session.running=true;session.t0=performance.now();session.elapsed=0;session.startedAt=new Date().toISOString();
   session.stations.forEach(st=>{if(st.writer)handshake(st);});
   if(session.demo){stopSims();session.stations.forEach((st,i)=>{if(i<Math.min(5,cardCount))startSim(st,i+1);});}
-  timerInt=setInterval(()=>{session.elapsed=(performance.now()-session.t0)/1000;$('timer').textContent=fmtClock(session.elapsed);$('bbTime').textContent=fmtClock(session.elapsed);
-    if(session.demo&&session.elapsed>gl().timeLimit*60)stopExam();},250);
+  session.timeUp=false;
+  timerInt=setInterval(()=>{session.elapsed=(performance.now()-session.t0)/1000;updateClock();
+    const lim=limitSec(gl());if(lim>0&&session.elapsed>=lim){session.timeUp=true;stopExam();}},250);
   render();
 }
 function stopExam(){
@@ -608,6 +611,14 @@ function stopExam(){
   resultSel=session.stations.findIndex(st=>st.rec.comps.length||st.rec.breaths.length);if(resultSel<0)resultSel=0;
   setView('results');
 }
+// 考試時間上限＝分＋秒；0 代表不限時（改成往上計時、不會自動結束）
+function limitSec(g){return Math.max(0,Math.round((Number(g.timeLimit)||0)*60+(Number(g.timeSec)||0)));}
+function updateClock(){const lim=limitSec(gl());
+  const t=lim>0?(session.running?lim-session.elapsed:(session.elapsed&&!session.running?Math.max(0,lim-session.elapsed):lim)):session.elapsed;
+  const txt=fmtClock(lim>0?Math.ceil(Math.max(0,t)-1e-9):t);
+  const late=lim>0&&session.running&&t<=30;
+  for(const id of ['timer','bbTime']){const el=$(id);el.textContent=txt;el.classList.toggle('late',late);}
+  $('timerLabel').textContent=lim>0?(session.running?'剩餘時間（倒數）':'考試時間 '+fmtT(lim)+'（倒數）'):'考試時間（不限時）';}
 function fmtClock(s){s=Math.max(0,Math.floor(s));return String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0');}
 function fmtT(s){const m=Math.floor(s/60),x=Math.round(s%60);return m?`${m} 分 ${x} 秒`:`${x} 秒`;}
 
@@ -618,7 +629,7 @@ function snapshot(){return {cls:session.cls,glId:session.glId,handoff:session.ha
 function autosave(force){const now=Date.now();if(!force&&now-lastSave<2000)return;lastSave=now;if(session.demo)return;store.set('annie.session',snapshot());}
 function restore(s){session.cls=s.cls||'';session.glId=s.glId;session.handoff=!!s.handoff;session.startedAt=s.startedAt;session.elapsed=s.elapsed||0;
   s.stations.forEach((x,i)=>{const st=session.stations[i];if(!st)return;st.seat=x.seat||'';st.led=x.led!==false;st.rec=newRec();Object.assign(st.rec,x.rec);});
-  $('cls').value=session.cls;$('handoffOn').checked=session.handoff;$('glSel').value=session.glId;$('timer').textContent=fmtClock(session.elapsed);render();}
+  $('cls').value=session.cls;$('handoffOn').checked=session.handoff;$('glSel').value=session.glId;updateClock();render();}
 
 /* ================= 畫面：即時監控 ================= */
 let renderPending=false;
@@ -704,6 +715,7 @@ function render(){
   if(!cardEls.length)session.stations.forEach(st=>cardEls.push(stationShell(st)));
   layoutStations();
   if(bigMode)updateBigBar();
+  updateClock();
   $('btnStart').disabled=session.running;$('btnStop').disabled=!session.running;
   $('glSel').disabled=session.running;$('handoffOn').disabled=session.running;
   $('cardCount').value=String(cardCount);$('cardCount').disabled=session.running;
@@ -793,7 +805,7 @@ function renderResults(){
     b.textContent=st.seat?st.seat+' 號':'安妮 '+st.no;b.onclick=()=>{resultSel=session.stations.indexOf(st);renderResults();};tabs.appendChild(b);});
   const st=session.stations[resultSel];const a=analyse(st);const g=gl();
   const lowest=has.map(s=>({s,v:analyse(s).score.total})).sort((x,y)=>x.v-y.v)[0];
-  $('resFinding').innerHTML=`${has.length} 位同學完成｜指南：${esc(g.name)}｜最低分 <b>${lowest.v.toFixed(1)}</b>（${esc(seatLabel(lowest.s))}）`;
+  $('resFinding').innerHTML=(session.timeUp?'<span class="timeup">時間到，考試已自動結束</span><br>':'')+`${has.length} 位同學完成｜指南：${esc(g.name)}｜最低分 <b>${lowest.v.toFixed(1)}</b>（${esc(seatLabel(lowest.s))}）`;
   $('resBody').innerHTML=reportHTML(st,a,g,true);
   bindHandoffEdit(st);
 }
@@ -877,7 +889,8 @@ function renderSettings(){
     c.innerHTML=`<div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap"><input type="text" data-key="name" value="${esc(g.name)}" aria-label="指南名稱" style="font-weight:700;font-size:16px;flex:1;min-width:160px">
       <select data-key="mode" aria-label="評分方式"><option value="ratio"${g.mode==='ratio'?' selected':''}>依比例給分</option><option value="all"${g.mode==='all'?' selected':''}>全對才給分</option></select>
       ${guidelines.length>1?'<button class="ghost" data-del>刪除</button>':''}</div>
-      <h2>次數與總分比例</h2><div class="gl-grid">${f('目標壓胸次數','compTarget')}${f('容許下限','compLo')}${f('容許上限','compHi')}${f('目標吹氣口數','respTarget')}${f('壓胸占分（吹氣＝100－此值）','ratioComp')}${f('考試時間上限（分）','timeLimit')}</div>
+      <h2>次數與總分比例</h2><div class="gl-grid">${f('目標壓胸次數','compTarget')}${f('容許下限','compLo')}${f('容許上限','compHi')}${f('目標吹氣口數','respTarget')}${f('壓胸占分（吹氣＝100－此值）','ratioComp')}<label class="field"><span>考試時間（分）</span><input type="number" min="0" step="1" data-tl="min" value="${Math.floor(limitSec(g)/60)}"></label><label class="field"><span>考試時間（秒）</span><input type="number" min="0" max="59" step="5" data-tl="sec" value="${limitSec(g)%60}"></label></div>
+      <p class="small muted" style="margin:0">時間到會自動結束考試。分、秒都填 0 就是不限時。</p>
       <h2>標準範圍</h2><div class="gl-grid">${f('速率下限','rateMin')}${f('速率上限','rateMax')}${f('深度下限 mm','depthMin')}${f('深度上限 mm','depthMax')}${f('吹氣量下限 ml','volMin',10)}${f('吹氣量上限 ml','volMax',10)}${f('一般中斷標紅（秒）','pauseRed')}${f('AED 中斷標紅（秒）','aedRed')}</div>
       <h2>壓胸配分（依比例給分用）</h2><div class="gl-grid">${f('速率','rate',1,'w')}${f('深度','depth',1,'w')}${f('回彈','recoil',1,'w')}${f('位置','position',1,'w')}${f('次數','count',1,'w')}</div>
       <p class="sum ${wsum===100?'muted':'bad'}">合計 ${wsum}${wsum===100?'':'，須為 100'}</p>
@@ -885,7 +898,9 @@ function renderSettings(){
       ${['depth:深度','rate:速率','recoil:回彈','position:位置','volume:吹氣容量'].map(x=>{const [k,l]=x.split(':');return `<label class="chk"><input type="checkbox" data-all="${k}" ${g.all[k]?'checked':''}> ${l}</label>`;}).join('')}</div>
       <p class="small muted" style="margin:0">吹氣一律用方案 A：有吹進去每口 0.75、容量正確再加 0.25，超過目標口數不加分。</p>`;
     c.addEventListener('change',e=>{const t=e.target;
-      if(t.dataset.all){g.all[t.dataset.all]=t.checked;}
+      if(t.dataset.tl){const box=t.closest('.card');const m=Math.max(0,Math.floor(Number(box.querySelector('[data-tl=min]').value)||0));
+        const sec=Math.max(0,Math.floor(Number(box.querySelector('[data-tl=sec]').value)||0));const tot=m*60+sec;g.timeLimit=Math.floor(tot/60);g.timeSec=tot%60;}
+      else if(t.dataset.all){g.all[t.dataset.all]=t.checked;}
       else if(t.dataset.key==='name'){g.name=t.value.trim()||g.name;}
       else if(t.dataset.key==='mode'){g.mode=t.value;}
       else if(t.dataset.key){const v=Number(t.value);if(!isNaN(v)){if(t.dataset.obj)g[t.dataset.obj][t.dataset.key]=v;else g[t.dataset.key]=v;}}
@@ -1106,7 +1121,7 @@ function leaveBig(){
 }
 function updateBigBar(){
   $('bbCls').textContent=(session.cls||'未填班級')+' 班';$('bbGl').textContent=gl().name;
-  $('bbTime').textContent=fmtClock(session.elapsed);
+  updateClock();
   $('bbStart').hidden=session.running;$('bbStop').hidden=!session.running;
 }
 // 卡片先用固定寬度排好，再整體縮放到剛好塞進螢幕（內容全部保留）
